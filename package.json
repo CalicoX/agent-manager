@@ -1,0 +1,27 @@
+{
+  "name": "sagy",
+  "version": "0.3.2",
+  "description": "One-click account switcher for Google Antigravity CLI (agy) and Antigravity Desktop App on macOS",
+  "type": "module",
+  "bin": {
+    "sagy": "./bin/sagy.mjs"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "test": "node --test tests/*.test.ts",
+    "build:app": "bash scripts/build-app.sh",
+    "deploy:app": "bash scripts/install-and-restart.sh",
+    "restart:app": "pkill -9 -x Sagy || true; open dist/Sagy.app"
+  },
+  "keywords": [
+    "antigravity",
+    "agy",
+    "account-switcher",
+    "macos",
+    "menubar"
+  ],
+  "license": "MIT"
+}

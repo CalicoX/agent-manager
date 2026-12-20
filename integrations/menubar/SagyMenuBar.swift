@@ -1,0 +1,1966 @@
+import Cocoa
+import Darwin
+import Foundation
+import SwiftUI
+
+// MARK: - Kernel-level Single Instance Guard
+
+private var singleInstanceLockFd: Int32 = -1
+private let openPopoverNotification = Notification.Name("com.sagy.menubar.openPopover")
+
+private func acquireSingleInstanceLock() -> Bool {
+    let lockPath = "/tmp/sagy-menubar-\(getuid()).lock"
+    let fd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+    guard fd >= 0 else { return false }
+    if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        close(fd)
+        return false
+    }
+    let pidText = "\(getpid())\n"
+    ftruncate(fd, 0)
+    _ = pidText.withCString { write(fd, $0, strlen($0)) }
+    singleInstanceLockFd = fd
+    return true
+}
+
+// MARK: - Data Models (matching `sagy usage --json` & `sagy status --json`)
+
+struct ProfileMeta: Decodable, Identifiable, Equatable {
+    let alias: String
+    let email: String?
+    let note: String?
+    var id: String { alias }
+}
+
+struct QuotaWindow: Decodable, Identifiable {
+    let label: String
+    let usedPercent: Double?
+    let remainingPercent: Double?
+    let resetsAt: String?
+    let resetsInSeconds: Int?
+    let resetsInText: String?
+    let source: String
+    let detail: String?
+
+    var id: String { "\(label)-\(source)-\(resetsAt ?? resetsInText ?? "")" }
+}
+
+struct TokenUsageStats: Decodable {
+    let inputTokens: Int
+    let outputTokens: Int
+    let cacheReadTokens: Int
+    let cacheWriteTokens: Int
+    let totalTokens: Int
+    let turns: Int
+    let sessions: Int
+}
+
+struct UsageBuckets: Decodable {
+    let last5h: TokenUsageStats?
+    let today: TokenUsageStats?
+    let last7d: TokenUsageStats?
+}
+
+struct AgentSurfaces: Decodable {
+    let cliPath: String?
+    let appPath: String?
+    let extensionPath: String?
+    let configDir: String?
+}
+
+struct AgentAccountQuota: Decodable, Identifiable {
+    let alias: String
+    let email: String?
+    let note: String?
+    let isActive: Bool
+    let updatedAt: String?
+    let windows: [QuotaWindow]
+    let planNote: String?
+
+    var id: String { alias }
+}
+
+struct AgentReport: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let category: String
+    let installed: Bool
+    let surfaces: AgentSurfaces
+    let accountLabel: String?
+    let authStatus: String?
+    let usage: UsageBuckets
+    let windows: [QuotaWindow]
+    let profiles: [AgentAccountQuota]?
+    let accountQuotas: [AgentAccountQuota]?
+    let lastActivityAt: String?
+    let notes: [String]
+}
+
+struct UsageDashboard: Decodable {
+    let generatedAt: String
+    let activeAgyAlias: String?
+    let agyProfiles: [ProfileMeta]
+    let installedCount: Int
+    let totalScanned: Int
+    let agents: [AgentReport]
+}
+
+struct StatusPayload: Decodable {
+    let activeAlias: String?
+    let previousAlias: String?
+    let desktopAppName: String
+    let desktopRunning: Bool
+    let profiles: [ProfileMeta]
+}
+
+struct AppConfig: Decodable {
+    let notifications: Bool
+    let refreshIntervalSeconds: Int
+    let hiddenAgentIds: [String]
+}
+
+struct ConfigPayload: Decodable {
+    let config: AppConfig
+    let configPath: String
+}
+
+struct RuntimeHints: Decodable {
+    let nodePath: String?
+    let repoDir: String?
+}
+
+// MARK: - CLI Runner
+
+enum SagyRunner {
+    static func resolveCommand() -> (executable: String, baseArgs: [String]) {
+        let fm = FileManager.default
+        let env = ProcessInfo.processInfo.environment
+
+        if let customBin = env["SAGY_BIN"], fm.isExecutableFile(atPath: customBin) {
+            return (customBin, [])
+        }
+
+        // Load build-time hints bundled inside Sagy.app/Contents/Resources/runtime.json
+        var hints: RuntimeHints?
+        if let resURL = Bundle.main.resourceURL {
+            let hintsURL = resURL.appendingPathComponent("runtime.json")
+            if let data = try? Data(contentsOf: hintsURL) {
+                hints = try? JSONDecoder().decode(RuntimeHints.self, from: data)
+            }
+        }
+
+        let nodeBin = resolveNodeBinary(preferred: hints?.nodePath)
+
+        // 1. Prefer bundled sagy-core inside Sagy.app/Contents/Resources/sagy-core/bin/sagy.mjs
+        if let resURL = Bundle.main.resourceURL {
+            let bundled = resURL.appendingPathComponent("sagy-core/bin/sagy.mjs").path
+            if fm.fileExists(atPath: bundled), let node = nodeBin {
+                return (node, [bundled])
+            }
+        }
+
+        // 2. Check repo path recorded at build time
+        if let repoDir = hints?.repoDir {
+            let repoBin = URL(fileURLWithPath: repoDir).appendingPathComponent("bin/sagy.mjs").path
+            if fm.fileExists(atPath: repoBin), let node = nodeBin {
+                return (node, [repoBin])
+            }
+        }
+
+        // 3. Check sibling ../bin/sagy.mjs relative to binary
+        let selfURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        let siblingBin = selfURL.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("bin/sagy.mjs").path
+        if fm.fileExists(atPath: siblingBin), let node = nodeBin {
+            return (node, [siblingBin])
+        }
+
+        return ("/usr/bin/env", ["sagy"])
+    }
+
+    private static func resolveNodeBinary(preferred: String?) -> String? {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        var candidates: [String] = []
+        if let preferred, !preferred.isEmpty {
+            candidates.append(preferred)
+        }
+        candidates.append(contentsOf: [
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+            "/usr/bin/node",
+            "\(home)/.volta/bin/node",
+            "\(home)/.asdf/shims/node",
+            "\(home)/.local/share/mise/shims/node",
+            "\(home)/.bun/bin/bun",
+        ])
+
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            return path
+        }
+        return nil
+    }
+
+    @discardableResult
+    static func run(_ args: [String], completion: @escaping (Int32, String, String) -> Void) -> Process {
+        let cmd = resolveCommand()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: cmd.executable)
+        proc.arguments = cmd.baseArgs + args
+
+        var env = ProcessInfo.processInfo.environment
+        let home = NSHomeDirectory()
+        let extraPaths = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "\(home)/.local/bin",
+            "\(home)/.bun/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.npm-global/bin",
+        ].joined(separator: ":")
+        env["PATH"] = extraPaths + (env["PATH"].map { ":\($0)" } ?? "")
+        proc.environment = env
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try proc.run()
+                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                let outStr = String(data: outData, encoding: .utf8) ?? ""
+                let errStr = String(data: errData, encoding: .utf8) ?? ""
+                DispatchQueue.main.async {
+                    completion(proc.terminationStatus, outStr, errStr)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    completion(1, "", error.localizedDescription)
+                }
+            }
+        }
+        return proc
+    }
+}
+
+// MARK: - Observable Store
+
+final class SagyStore: ObservableObject {
+    @Published var dashboard: UsageDashboard?
+    @Published var desktopRunning: Bool = false
+    @Published var isLoading: Bool = false
+    @Published var isSwitching: Bool = false
+    @Published var isAddingAccount: Bool = false
+    @Published var switchingTarget: String?
+    @Published var errorMessage: String?
+    @Published var successToast: String?
+    @Published var launchAtLogin: Bool = false
+    @Published var showingSettings: Bool = false
+    @Published var settingsTab: Int = 0
+    @Published var appConfig: AppConfig?
+    @Published var accountSheetMode: AccountSheetMode = .none
+    @Published var accountFormAgentId: String = "antigravity"
+    @Published var newAlias: String = ""
+    @Published var newEmail: String = ""
+    @Published var newNote: String = ""
+    @Published var editingAgentId: String?
+    @Published var editingAlias: String?
+    @Published var editEmail: String = ""
+    @Published var editNote: String = ""
+
+    enum AccountSheetMode {
+        case none
+        case saveCurrent
+        case addNew
+    }
+
+    var onStatusBarUpdate: ((String, String) -> Void)?
+
+    private var timer: Timer?
+    private var addPollTimer: Timer?
+    private let launchAgentURL = URL(fileURLWithPath: "\(NSHomeDirectory())/Library/LaunchAgents/com.sagy.menubar.plist")
+
+    init() {
+        launchAtLogin = FileManager.default.fileExists(atPath: launchAgentURL.path)
+    }
+
+    func startAutoRefresh() {
+        refresh()
+        loadConfig()
+        configureTimer()
+    }
+
+    private func configureTimer() {
+        timer?.invalidate()
+        let interval = TimeInterval(max(15, appConfig?.refreshIntervalSeconds ?? 60))
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            self?.refresh()
+        }
+    }
+
+    var activeAlias: String? {
+        dashboard?.activeAgyAlias
+    }
+
+    var installedAgents: [AgentReport] {
+        (dashboard?.agents ?? []).filter { $0.installed }
+    }
+
+    var visibleAgents: [AgentReport] {
+        let hidden = Set(appConfig?.hiddenAgentIds ?? [])
+        return installedAgents.filter { !hidden.contains($0.id) }
+    }
+
+    func agentName(_ agentId: String) -> String {
+        installedAgents.first(where: { $0.id == agentId })?.name ?? agentId
+    }
+
+    func refresh(forceQuota: Bool = false) {
+        isLoading = true
+        var args = ["usage", "--json", "--no-auth-check"]
+        if forceQuota {
+            args.append("--refresh")
+        }
+        SagyRunner.run(args) { [weak self] code, stdout, stderr in
+            guard let self else { return }
+            self.isLoading = false
+            if code == 0, let data = stdout.data(using: .utf8),
+               let parsed = try? JSONDecoder().decode(UsageDashboard.self, from: data) {
+                self.dashboard = parsed
+                self.errorMessage = nil
+                self.updateMenuBarTitle()
+            } else {
+                let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.errorMessage = err.isEmpty ? "无法读取 sagy 数据（exit \(code)）" : err
+            }
+        }
+
+        SagyRunner.run(["status", "--json"]) { [weak self] code, stdout, _ in
+            guard let self else { return }
+            if code == 0, let data = stdout.data(using: .utf8),
+               let st = try? JSONDecoder().decode(StatusPayload.self, from: data) {
+                self.desktopRunning = st.desktopRunning
+            }
+        }
+    }
+
+    func loadConfig() {
+        SagyRunner.run(["config", "get", "--json"]) { [weak self] code, stdout, _ in
+            guard let self, code == 0, let data = stdout.data(using: .utf8),
+                  let payload = try? JSONDecoder().decode(ConfigPayload.self, from: data) else { return }
+            self.appConfig = payload.config
+            self.configureTimer()
+        }
+    }
+
+    private func updateConfig(_ key: String, _ value: String) {
+        SagyRunner.run(["config", "set", key, value]) { [weak self] code, stdout, stderr in
+            guard let self else { return }
+            if code == 0, let data = stdout.data(using: .utf8),
+               let payload = try? JSONDecoder().decode(ConfigPayload.self, from: data) {
+                self.appConfig = payload.config
+                self.configureTimer()
+                self.errorMessage = nil
+            } else {
+                let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.errorMessage = err.isEmpty ? "保存配置失败 (exit \(code))" : err
+            }
+        }
+    }
+
+    func setNotifications(_ enabled: Bool) {
+        appConfig = appConfig.map { AppConfig(notifications: enabled, refreshIntervalSeconds: $0.refreshIntervalSeconds, hiddenAgentIds: $0.hiddenAgentIds) }
+        updateConfig("notifications", enabled ? "true" : "false")
+    }
+
+    func setRefreshInterval(_ seconds: Int) {
+        if let current = appConfig {
+            appConfig = AppConfig(notifications: current.notifications, refreshIntervalSeconds: seconds, hiddenAgentIds: current.hiddenAgentIds)
+        }
+        updateConfig("refresh-interval", String(seconds))
+    }
+
+    func setAgentHidden(_ agentId: String, hidden: Bool) {
+        guard let current = appConfig else { return }
+        var ids = Set(current.hiddenAgentIds)
+        if hidden {
+            ids.insert(agentId)
+        } else {
+            ids.remove(agentId)
+        }
+        let list = Array(ids)
+        appConfig = AppConfig(notifications: current.notifications, refreshIntervalSeconds: current.refreshIntervalSeconds, hiddenAgentIds: list)
+        updateConfig("hidden-agents", list.joined(separator: ","))
+    }
+
+    func toggleNext(agentId: String) {
+        guard !isSwitching else { return }
+        isSwitching = true
+        switchingTarget = agentId
+        errorMessage = nil
+        onStatusBarUpdate?("arrow.triangle.2.circlepath", "sagy · 正在切换 \(agentName(agentId)) 账号...")
+
+        SagyRunner.run(["toggle", "--agent", agentId, "--json"]) { [weak self] code, _, stderr in
+            guard let self else { return }
+            self.isSwitching = false
+            self.switchingTarget = nil
+            if code == 0 {
+                self.flashToast("已切换 \(self.agentName(agentId)) 下一个账号")
+                self.refresh(forceQuota: true)
+            } else {
+                let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.errorMessage = err.isEmpty ? "切换失败 (exit \(code))" : err
+                self.updateMenuBarTitle()
+            }
+        }
+    }
+
+    func switchTo(agentId: String, alias: String) {
+        guard !isSwitching else { return }
+        isSwitching = true
+        switchingTarget = "\(agentId)/\(alias)"
+        errorMessage = nil
+        onStatusBarUpdate?("arrow.triangle.2.circlepath", "sagy · 正在切换至 \(alias)...")
+
+        SagyRunner.run(["switch", alias, "--agent", agentId, "--json"]) { [weak self] code, _, stderr in
+            guard let self else { return }
+            self.isSwitching = false
+            self.switchingTarget = nil
+            if code == 0 {
+                self.flashToast("已切换 \(self.agentName(agentId)) 至 \(alias)")
+                self.refresh(forceQuota: true)
+            } else {
+                let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.errorMessage = err.isEmpty ? "切换失败 (exit \(code))" : err
+                self.updateMenuBarTitle()
+            }
+        }
+    }
+
+    func openSaveCurrentSheet(agentId: String) {
+        let profiles = dashboard?.agents.first(where: { $0.id == agentId })?.profiles ?? []
+        accountFormAgentId = agentId
+        newAlias = profiles.isEmpty ? "personal" : ""
+        newEmail = ""
+        newNote = ""
+        errorMessage = nil
+        editingAlias = nil
+        accountSheetMode = .saveCurrent
+    }
+
+    func openAddNewSheet(agentId: String) {
+        let profiles = dashboard?.agents.first(where: { $0.id == agentId })?.profiles ?? []
+        let existing = Set(profiles.map { $0.alias })
+        if !existing.contains("work") {
+            newAlias = "work"
+        } else if !existing.contains("personal") {
+            newAlias = "personal"
+        } else {
+            newAlias = "account\(profiles.count + 1)"
+        }
+        accountFormAgentId = agentId
+        newEmail = ""
+        newNote = ""
+        errorMessage = nil
+        editingAlias = nil
+        accountSheetMode = .addNew
+    }
+
+    func closeAccountForm() {
+        if isAddingAccount {
+            cancelAddAccount()
+        }
+        accountSheetMode = .none
+    }
+
+    func saveCurrentAccount(agentId: String, alias: String, email: String, note: String) {
+        let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAlias.isEmpty else { return }
+        var args = ["save", trimmedAlias, "--agent", agentId, "--json"]
+        if !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args.append(contentsOf: ["--email", email.trimmingCharacters(in: .whitespacesAndNewlines)])
+        }
+        if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args.append(contentsOf: ["--note", note.trimmingCharacters(in: .whitespacesAndNewlines)])
+        }
+
+        isSwitching = true
+        errorMessage = nil
+        SagyRunner.run(args) { [weak self] code, _, stderr in
+            guard let self else { return }
+            self.isSwitching = false
+            if code == 0 {
+                self.accountSheetMode = .none
+                self.newAlias = ""
+                self.newEmail = ""
+                self.newNote = ""
+                self.flashToast("已保存账号 \(trimmedAlias)")
+                self.refresh(forceQuota: true)
+            } else {
+                let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.errorMessage = err.isEmpty ? "保存失败 (exit \(code))" : err
+            }
+        }
+    }
+
+    private func shellQuote(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
+    }
+
+    func addAccountViaLogin(agentId: String, alias: String, email: String, note: String) {
+        let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAlias.isEmpty, !isAddingAccount else { return }
+
+        let cmd = SagyRunner.resolveCommand()
+        var parts: [String] = [shellQuote(cmd.executable)]
+        parts.append(contentsOf: cmd.baseArgs.map { shellQuote($0) })
+        parts.append("add")
+        parts.append(shellQuote(trimmedAlias))
+        parts.append("--agent")
+        parts.append(shellQuote(agentId))
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedEmail.isEmpty {
+            parts.append("--email")
+            parts.append(shellQuote(trimmedEmail))
+        }
+        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedNote.isEmpty {
+            parts.append("--note")
+            parts.append(shellQuote(trimmedNote))
+        }
+
+        let appBundlePath = Bundle.main.bundlePath
+        let fullShellCmd = "\(parts.joined(separator: " ")) && open \(shellQuote(appBundlePath))"
+
+        let appleScriptSource = """
+        on run argv
+            set cmdText to item 1 of argv
+            tell application "Terminal"
+                activate
+                do script cmdText
+            end tell
+        end run
+        """
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", appleScriptSource, fullShellCmd]
+        do {
+            try proc.run()
+        } catch {
+            errorMessage = "无法打开终端执行登录: \(error.localizedDescription)"
+            return
+        }
+
+        isAddingAccount = true
+        errorMessage = nil
+        onStatusBarUpdate?("arrow.triangle.2.circlepath", "sagy · 等待 \(agentName(agentId)) 新账号登录完成...")
+
+        addPollTimer?.invalidate()
+        let deadline = Date().addingTimeInterval(300)
+        addPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] t in
+            guard let self else {
+                t.invalidate()
+                return
+            }
+            if Date() > deadline {
+                self.cancelAddAccount()
+                return
+            }
+            SagyRunner.run(["list", "--agent", agentId, "--json"]) { [weak self] code, stdout, _ in
+                guard let self, code == 0, let data = stdout.data(using: .utf8),
+                      let st = try? JSONDecoder().decode(StatusPayload.self, from: data) else { return }
+                if st.profiles.contains(where: { $0.alias == trimmedAlias }) {
+                    self.addPollTimer?.invalidate()
+                    self.addPollTimer = nil
+                    self.isAddingAccount = false
+                    self.accountSheetMode = .none
+                    self.newAlias = ""
+                    self.newEmail = ""
+                    self.newNote = ""
+                    self.flashToast("新账号 \(trimmedAlias) 添加成功！")
+                    self.refresh(forceQuota: true)
+                }
+            }
+        }
+    }
+
+    func cancelAddAccount() {
+        addPollTimer?.invalidate()
+        addPollTimer = nil
+        isAddingAccount = false
+        updateMenuBarTitle()
+    }
+
+    func removeAccount(agentId: String, alias: String) {
+        guard !isSwitching, !isAddingAccount else { return }
+        isSwitching = true
+        SagyRunner.run(["remove", alias, "--agent", agentId]) { [weak self] code, _, stderr in
+            guard let self else { return }
+            self.isSwitching = false
+            if code == 0 {
+                self.flashToast("已移除账号 \(alias)")
+                self.refresh()
+            } else {
+                let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.errorMessage = err.isEmpty ? "移除失败 (exit \(code))" : err
+            }
+        }
+    }
+
+    func beginEdit(agentId: String, profile: AgentAccountQuota) {
+        editingAgentId = agentId
+        editingAlias = profile.alias
+        editEmail = profile.email ?? ""
+        editNote = profile.note ?? ""
+        accountSheetMode = .none
+    }
+
+    func cancelEdit() {
+        editingAgentId = nil
+        editingAlias = nil
+        editEmail = ""
+        editNote = ""
+    }
+
+    func saveEdit() {
+        guard let agentId = editingAgentId, let alias = editingAlias else { return }
+        var args = ["edit", alias, "--agent", agentId, "--json"]
+        args.append(contentsOf: ["--email", editEmail.trimmingCharacters(in: .whitespacesAndNewlines)])
+        args.append(contentsOf: ["--note", editNote.trimmingCharacters(in: .whitespacesAndNewlines)])
+        isSwitching = true
+        SagyRunner.run(args) { [weak self] code, _, stderr in
+            guard let self else { return }
+            self.isSwitching = false
+            if code == 0 {
+                self.cancelEdit()
+                self.flashToast("已更新账号 \(alias)")
+                self.refresh()
+            } else {
+                let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.errorMessage = err.isEmpty ? "更新失败 (exit \(code))" : err
+            }
+        }
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        let fm = FileManager.default
+        if enabled {
+            let execPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+            let plist: [String: Any] = [
+                "Label": "com.sagy.menubar",
+                "ProgramArguments": [execPath],
+                "RunAtLoad": true,
+                "KeepAlive": false,
+            ]
+            do {
+                try fm.createDirectory(at: launchAgentURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                try data.write(to: launchAgentURL)
+                launchAtLogin = true
+                flashToast("已开启开机自启")
+            } catch {
+                errorMessage = "设置开机自启失败: \(error.localizedDescription)"
+                launchAtLogin = false
+            }
+        } else {
+            try? fm.removeItem(at: launchAgentURL)
+            launchAtLogin = false
+            flashToast("已关闭开机自启")
+        }
+    }
+
+    func openConfigFolder() {
+        let dir = "\(NSHomeDirectory())/.config/sagy"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(URL(fileURLWithPath: dir))
+    }
+
+    private func updateMenuBarTitle() {
+        let tip = activeAlias.map { "sagy · 当前账号: \($0)" } ?? "sagy"
+        onStatusBarUpdate?("bolt.fill", tip)
+    }
+
+    private func flashToast(_ msg: String) {
+        successToast = msg
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            if self?.successToast == msg {
+                self?.successToast = nil
+            }
+        }
+    }
+}
+
+// MARK: - SwiftUI Popover View
+
+struct PopoverRootView: View {
+    @ObservedObject var store: SagyStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+
+            if let err = store.errorMessage {
+                bannerView(text: err, color: .red, icon: "exclamationmark.triangle.fill") {
+                    store.errorMessage = nil
+                }
+            } else if let toast = store.successToast {
+                bannerView(text: toast, color: .green, icon: "checkmark.circle.fill") {
+                    store.successToast = nil
+                }
+            }
+
+            if store.showingSettings {
+                SettingsView(store: store)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if store.editingAlias != nil {
+                            profileEditCard
+                        }
+                        if store.accountSheetMode != .none {
+                            accountFormCard
+                        }
+                        agentsSection
+                    }
+                    .padding(12)
+                }
+                .frame(maxHeight: .infinity)
+            }
+
+            Divider()
+            footerBar
+        }
+        .frame(width: 420, height: 580)
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "bolt.circle.fill")
+                .font(.system(size: 16))
+                .foregroundColor(.accentColor)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text("sagy")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("v0.3.2")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Text("全 Agent 多账号切换 & 用量")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Button {
+                store.refresh(forceQuota: true)
+            } label: {
+                Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise")
+                    .font(.system(size: 12))
+            }
+            .buttonStyle(.borderless)
+            .help("刷新状态与用量")
+            .disabled(store.isLoading)
+
+            Button {
+                store.showingSettings.toggle()
+            } label: {
+                Image(systemName: store.showingSettings ? "gearshape.fill" : "gearshape")
+                    .font(.system(size: 12))
+            }
+            .buttonStyle(.borderless)
+            .help("设置")
+
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("退出 sagy 状态栏")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func bannerView(text: String, color: Color, icon: String, onDismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 11))
+                .foregroundColor(color)
+            Text(text)
+                .font(.system(size: 11))
+                .lineLimit(2)
+            Spacer()
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(color.opacity(0.12))
+    }
+
+    private var agentsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("已安装的 AI AGENT (\(store.visibleAgents.count))")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                if store.launchAtLogin {
+                    Text("开机自启")
+                        .font(.system(size: 9))
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if store.visibleAgents.isEmpty {
+                Text(store.isLoading ? "正在扫描本机 Agent CLI 与 Desktop App..." : "主面板暂无显示的 AI Agent（可在设置中调整显示/隐藏）")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.04))
+                    .cornerRadius(8)
+            } else {
+                ForEach(store.visibleAgents) { agent in
+                    AgentRowCard(store: store, agent: agent)
+                }
+            }
+        }
+    }
+
+    private var accountFormCard: some View {
+        let agentId = store.accountFormAgentId
+        let agent = store.agentName(agentId)
+        let isAddMode = store.accountSheetMode == .addNew
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("\(agent) · \(isAddMode ? "登录新账号" : "保存当前登录")")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+                Button {
+                    store.closeAccountForm()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+
+            if isAddMode {
+                Text("自动登录仅支持部分 Agent；其他 Agent 请先在客户端登录新账号，再点下方「我已手动登录，保存当前」。")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            TextField("别名（仅英文字母/数字，如 personal / work）", text: $store.newAlias)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .disabled(store.isAddingAccount)
+            TextField("邮箱备注（可选，留空则尝试自动识别）", text: $store.newEmail)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .disabled(store.isAddingAccount)
+            TextField("计划备注（如 Pro / Team，可选）", text: $store.newNote)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .disabled(store.isAddingAccount)
+
+            if store.isAddingAccount {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("请在弹出的终端/客户端中完成登录，完成后自动保存...")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.accentColor)
+                    Spacer()
+                    Button("取消") { store.cancelAddAccount() }
+                        .controlSize(.mini)
+                }
+                .padding(.top, 2)
+            } else if isAddMode {
+                VStack(spacing: 6) {
+                    Button {
+                        store.addAccountViaLogin(
+                            agentId: agentId,
+                            alias: store.newAlias,
+                            email: store.newEmail,
+                            note: store.newNote
+                        )
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "safari")
+                            Text("打开终端执行登录命令")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(store.newAlias.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    Button {
+                        store.saveCurrentAccount(
+                            agentId: agentId,
+                            alias: store.newAlias,
+                            email: store.newEmail,
+                            note: store.newNote
+                        )
+                    } label: {
+                        Text("我已手动登录，保存当前")
+                            .font(.system(size: 10.5))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.newAlias.trimmingCharacters(in: .whitespaces).isEmpty || store.isSwitching)
+                }
+            } else {
+                HStack {
+                    Spacer()
+                    Button("取消") { store.closeAccountForm() }
+                        .controlSize(.small)
+                    Button("保存当前账号") {
+                        store.saveCurrentAccount(
+                            agentId: agentId,
+                            alias: store.newAlias,
+                            email: store.newEmail,
+                            note: store.newNote
+                        )
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.newAlias.trimmingCharacters(in: .whitespaces).isEmpty || store.isSwitching)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.06))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.accentColor.opacity(0.25), lineWidth: 1)
+        )
+        .cornerRadius(8)
+    }
+
+    private var profileEditCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("编辑账号 \(store.editingAlias ?? "")（\(store.editingAgentId ?? "")）")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+                Button {
+                    store.cancelEdit()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+            TextField("邮箱备注", text: $store.editEmail)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+            TextField("计划 / 备注", text: $store.editNote)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+            HStack {
+                Spacer()
+                Button("取消") { store.cancelEdit() }
+                    .controlSize(.small)
+                Button("保存修改") { store.saveEdit() }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.isSwitching)
+            }
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.06))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.accentColor.opacity(0.25), lineWidth: 1)
+        )
+        .cornerRadius(8)
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { store.launchAtLogin },
+                set: { store.setLaunchAtLogin($0) }
+            )) {
+                Text("开机自启")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+
+            Spacer()
+
+            if let gen = store.dashboard?.generatedAt {
+                Text(shortTime(gen))
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
+            Button {
+                store.openConfigFolder()
+            } label: {
+                Text("配置目录")
+                    .font(.system(size: 10))
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func shortTime(_ iso: String) -> String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        guard let date else { return "" }
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        return "更新 \(df.string(from: date))"
+    }
+}
+
+// MARK: - Agent Card
+
+struct AgentRowCard: View {
+    @ObservedObject var store: SagyStore
+    let agent: AgentReport
+
+    private var profileList: [AgentAccountQuota] {
+        agent.profiles ?? agent.accountQuotas ?? []
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(agent.installed ? Color.green : Color.gray.opacity(0.4))
+                    .frame(width: 7, height: 7)
+                Text(agent.name)
+                    .font(.system(size: 12, weight: .semibold))
+                if let acct = agent.accountLabel, profileList.isEmpty {
+                    Text(acct)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if profileList.count >= 2 {
+                    Button("切换下一号") {
+                        store.toggleNext(agentId: agent.id)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(.accentColor)
+                    .disabled(store.isSwitching)
+                }
+                if let cli = agent.surfaces.cliPath {
+                    badge("CLI").help(cli)
+                }
+                if let app = agent.surfaces.appPath {
+                    badge("App").help(app)
+                }
+                if let ext = agent.surfaces.extensionPath {
+                    badge("插件").help(ext)
+                }
+            }
+
+            if agent.installed {
+                if profileList.isEmpty {
+                    Text("尚未保存账号，点击下方「保存当前」为当前登录建立快照")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 6)], alignment: .leading, spacing: 6) {
+                        ForEach(profileList) { profile in
+                            profileChip(profile)
+                        }
+                    }
+                }
+
+                ForEach(profileList) { profile in
+                    if !profile.windows.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 4) {
+                                Text(profile.alias)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(profile.isActive ? .accentColor : .secondary)
+                                if profile.isActive {
+                                    pill("当前", color: .green)
+                                }
+                                if let email = profile.email, !email.isEmpty {
+                                    Text(email)
+                                        .font(.system(size: 9))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            ForEach(profile.windows) { win in
+                                quotaWindowRow(win)
+                            }
+                        }
+                    }
+                }
+
+                let hasProfileWindows = profileList.contains(where: { !$0.windows.isEmpty })
+                if !hasProfileWindows {
+                    ForEach(agent.windows) { win in
+                        quotaWindowRow(win)
+                    }
+                }
+
+                let metrics = buildMetricsText(agent.usage)
+                if !metrics.isEmpty {
+                    Text(metrics)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.secondary)
+                } else if agent.windows.isEmpty && profileList.isEmpty {
+                    Text("已安装 · 近 7 天无本地日志记录")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    Button("保存当前") {
+                        store.openSaveCurrentSheet(agentId: agent.id)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.bordered)
+                    Button("+ 登录新账号") {
+                        store.openAddNewSheet(agentId: agent.id)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.isSwitching || store.isAddingAccount)
+                    Spacer()
+                }
+                .padding(.top, 1)
+
+                ForEach(agent.notes, id: \.self) { note in
+                    Text(note)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .padding(9)
+        .background(Color.primary.opacity(agent.installed ? 0.04 : 0.02))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+        )
+        .cornerRadius(8)
+    }
+
+    private func profileChip(_ profile: AgentAccountQuota) -> some View {
+        Button {
+            if !profile.isActive {
+                store.switchTo(agentId: agent.id, alias: profile.alias)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: profile.isActive ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 10))
+                        .foregroundColor(profile.isActive ? .green : .secondary)
+                    Text(profile.alias)
+                        .font(.system(size: 11, weight: profile.isActive ? .semibold : .medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let note = profile.note, !note.isEmpty {
+                        Text(note)
+                            .font(.system(size: 8.5, weight: .medium))
+                            .padding(.horizontal, 3.5)
+                            .padding(.vertical, 0.5)
+                            .background(Color.accentColor.opacity(0.15))
+                            .cornerRadius(3)
+                    }
+                }
+                if let email = profile.email, !email.isEmpty {
+                    Text(email)
+                        .font(.system(size: 9))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(profile.isActive ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(profile.isActive ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.08), lineWidth: 1)
+            )
+            .cornerRadius(7)
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isSwitching || store.isAddingAccount)
+        .contextMenu {
+            if !profile.isActive {
+                Button("切换到 \(profile.alias)") {
+                    store.switchTo(agentId: agent.id, alias: profile.alias)
+                }
+            }
+            Button("编辑备注 \(profile.alias)") {
+                store.beginEdit(agentId: agent.id, profile: profile)
+            }
+            Divider()
+            Button("移除账号 \(profile.alias)") {
+                store.removeAccount(agentId: agent.id, alias: profile.alias)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func quotaWindowRow(_ win: QuotaWindow) -> some View {
+        let remaining: Double? = {
+            if let rem = win.remainingPercent { return min(100, max(0, rem)) }
+            if let used = win.usedPercent { return min(100, max(0, 100 - used)) }
+            return nil
+        }()
+
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(win.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                if let rem = remaining {
+                    Text("剩余 \(String(format: "%.0f%%", rem))")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundColor(colorForRemaining(rem))
+                }
+                Spacer()
+                if let resetText = win.resetsInText {
+                    Text("↻ \(resetText)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                sourceBadge(win.source)
+            }
+            if let rem = remaining {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 2.5)
+                            .fill(Color.primary.opacity(0.08))
+                        RoundedRectangle(cornerRadius: 2.5)
+                            .fill(colorForRemaining(rem))
+                            .frame(width: rem <= 0 ? 0 : max(3, geo.size.width * CGFloat(rem / 100.0)))
+                    }
+                }
+                .frame(height: 5)
+            }
+        }
+    }
+
+    private func pill(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 8.5, weight: .medium))
+            .foregroundColor(color)
+            .padding(.horizontal, 4.5)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.14))
+            .cornerRadius(3)
+    }
+
+    private func badge(_ text: String, dimmed: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .medium))
+            .foregroundColor(dimmed ? .secondary : .primary.opacity(0.75))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(Color.primary.opacity(dimmed ? 0.04 : 0.08))
+            .cornerRadius(4)
+    }
+
+    private func sourceBadge(_ source: String) -> some View {
+        let (label, color): (String, Color) = {
+            switch source {
+            case "exact": return ("实测", .green)
+            case "estimated": return ("推算", .orange)
+            case "configured": return ("周期", .blue)
+            default: return ("未知", .gray)
+            }
+        }()
+        return Text(label)
+            .font(.system(size: 8.5, weight: .medium))
+            .foregroundColor(color)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.14))
+            .cornerRadius(3)
+    }
+
+    private func colorForRemaining(_ rem: Double) -> Color {
+        if rem <= 15 { return .red }
+        if rem <= 40 { return .orange }
+        return .green
+    }
+
+    private func buildMetricsText(_ usage: UsageBuckets) -> String {
+        var parts: [String] = []
+        if let u = usage.last5h {
+            parts.append(u.totalTokens > 0 ? "5h \(fmt(u.totalTokens))" : "5h \(u.turns)轮")
+        }
+        if let u = usage.today {
+            parts.append(u.totalTokens > 0 ? "今日 \(fmt(u.totalTokens))" : "今日 \(u.turns)轮")
+        }
+        if let u = usage.last7d {
+            parts.append(u.totalTokens > 0 ? "7d \(fmt(u.totalTokens))" : "7d \(u.turns)轮")
+        }
+        return parts.joined(separator: "  ·  ")
+    }
+
+    private func fmt(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000.0) }
+        if n >= 1_000 { return String(format: "%.1fK", Double(n) / 1_000.0) }
+        return "\(n)"
+    }
+}
+
+// MARK: - Settings View
+
+struct SettingsView: View {
+    @ObservedObject var store: SagyStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    store.showingSettings = false
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "chevron.left")
+                        Text("返回")
+                    }
+                    .font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+                Spacer()
+                Text("设置")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Text("v0.3.1")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Picker("", selection: Binding(
+                get: { store.settingsTab },
+                set: { store.settingsTab = $0 }
+            )) {
+                Text("通用偏好").tag(0)
+                Text("账号管理").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if store.editingAlias != nil {
+                        editCard
+                    }
+                    if store.accountSheetMode != .none {
+                        formCard
+                    }
+                    if store.settingsTab == 0 {
+                        generalTab
+                    } else {
+                        accountsTab
+                    }
+                }
+                .padding(12)
+            }
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    private var generalTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("通用偏好")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary)
+
+                Toggle(isOn: Binding(
+                    get: { store.launchAtLogin },
+                    set: { store.setLaunchAtLogin($0) }
+                )) {
+                    Text("开机自启").font(.system(size: 11))
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+
+                Toggle(isOn: Binding(
+                    get: { store.appConfig?.notifications ?? true },
+                    set: { store.setNotifications($0) }
+                )) {
+                    Text("切换时发送系统通知").font(.system(size: 11))
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+
+                HStack {
+                    Text("自动刷新间隔")
+                        .font(.system(size: 11))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { store.appConfig?.refreshIntervalSeconds ?? 60 },
+                        set: { store.setRefreshInterval($0) }
+                    )) {
+                        Text("30 秒").tag(30)
+                        Text("60 秒").tag(60)
+                        Text("2 分钟").tag(120)
+                        Text("5 分钟").tag(300)
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                    .controlSize(.small)
+                }
+
+                HStack {
+                    Text("配置文件目录")
+                        .font(.system(size: 11))
+                    Spacer()
+                    Button("打开") {
+                        store.openConfigFolder()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04))
+            .cornerRadius(8)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("面板显示 Agent")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary)
+                if store.installedAgents.isEmpty {
+                    Text("未检测到已安装的 Agent")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(store.installedAgents) { agent in
+                        Toggle(isOn: Binding(
+                            get: { !(store.appConfig?.hiddenAgentIds ?? []).contains(agent.id) },
+                            set: { store.setAgentHidden(agent.id, hidden: !$0) }
+                        )) {
+                            Text(agent.name).font(.system(size: 11))
+                        }
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04))
+            .cornerRadius(8)
+
+            Text("提示：凭证快照保存在 macOS Keychain；隐藏的 Agent 仅在主面板不显示，仍会参与扫描。")
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var accountsTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if store.installedAgents.isEmpty {
+                Text("未检测到已安装的 Agent")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.04))
+                    .cornerRadius(8)
+            } else {
+                ForEach(store.installedAgents) { agent in
+                    accountManagementCard(agent)
+                }
+            }
+        }
+    }
+
+    private func accountManagementCard(_ agent: AgentReport) -> some View {
+        let profiles = agent.profiles ?? agent.accountQuotas ?? []
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(agent.name)
+                    .font(.system(size: 12, weight: .semibold))
+                Text("(\(agent.id))")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundColor(.secondary)
+                Spacer()
+                if profiles.count >= 2 {
+                    Button("切换下一号") {
+                        store.toggleNext(agentId: agent.id)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 9.5))
+                    .foregroundColor(.accentColor)
+                    .disabled(store.isSwitching)
+                }
+            }
+
+            if profiles.isEmpty {
+                Text("暂无已保存账号，点击下方「保存当前登录」建立第一个 Profile。")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(profiles) { profile in
+                    HStack(spacing: 6) {
+                        Image(systemName: profile.isActive ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 10))
+                            .foregroundColor(profile.isActive ? .green : .secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 4) {
+                                Text(profile.alias)
+                                    .font(.system(size: 11, weight: profile.isActive ? .semibold : .regular))
+                                if profile.isActive {
+                                    Text("当前")
+                                        .font(.system(size: 8.5, weight: .medium))
+                                        .foregroundColor(.green)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 0.5)
+                                        .background(Color.green.opacity(0.14))
+                                        .cornerRadius(3)
+                                }
+                                if let note = profile.note, !note.isEmpty {
+                                    Text(note)
+                                        .font(.system(size: 8.5))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            if let email = profile.email, !email.isEmpty {
+                                Text(email)
+                                    .font(.system(size: 9.5))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        if !profile.isActive {
+                            Button("切换") {
+                                store.switchTo(agentId: agent.id, alias: profile.alias)
+                            }
+                            .controlSize(.mini)
+                            .disabled(store.isSwitching)
+                        }
+                        Button("编辑") {
+                            store.beginEdit(agentId: agent.id, profile: profile)
+                        }
+                        .controlSize(.mini)
+                        Button("删除") {
+                            store.removeAccount(agentId: agent.id, alias: profile.alias)
+                        }
+                        .controlSize(.mini)
+                    }
+                    .padding(.vertical, 3)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button("保存当前登录") {
+                    store.openSaveCurrentSheet(agentId: agent.id)
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                Button("+ 登录新账号") {
+                    store.openAddNewSheet(agentId: agent.id)
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .disabled(store.isSwitching || store.isAddingAccount)
+                Spacer()
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+        )
+        .cornerRadius(8)
+    }
+
+    private var editCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("编辑账号 \(store.editingAlias ?? "")（\(store.editingAgentId ?? "")）")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+                Button {
+                    store.cancelEdit()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+            TextField("邮箱备注", text: $store.editEmail)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+            TextField("计划 / 备注", text: $store.editNote)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+            HStack {
+                Spacer()
+                Button("取消") { store.cancelEdit() }
+                    .controlSize(.small)
+                Button("保存修改") { store.saveEdit() }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.isSwitching)
+            }
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.06))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.accentColor.opacity(0.25), lineWidth: 1)
+        )
+        .cornerRadius(8)
+    }
+
+    private var formCard: some View {
+        let agentId = store.accountFormAgentId
+        let agent = store.agentName(agentId)
+        let isAddMode = store.accountSheetMode == .addNew
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("\(agent) · \(isAddMode ? "登录新账号" : "保存当前登录")")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+                Button {
+                    store.closeAccountForm()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+
+            if isAddMode {
+                Text("自动登录仅支持部分 Agent；其他 Agent 请先在客户端登录新账号，再点「我已手动登录，保存当前」。")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            TextField("别名（仅英文字母/数字）", text: $store.newAlias)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .disabled(store.isAddingAccount)
+            TextField("邮箱备注（可选）", text: $store.newEmail)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .disabled(store.isAddingAccount)
+            TextField("计划备注（可选）", text: $store.newNote)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .disabled(store.isAddingAccount)
+
+            if store.isAddingAccount {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("等待新账号登录完成...")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.accentColor)
+                    Spacer()
+                    Button("取消") { store.cancelAddAccount() }
+                        .controlSize(.mini)
+                }
+            } else if isAddMode {
+                VStack(spacing: 6) {
+                    Button {
+                        store.addAccountViaLogin(
+                            agentId: agentId,
+                            alias: store.newAlias,
+                            email: store.newEmail,
+                            note: store.newNote
+                        )
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "safari")
+                            Text("打开终端执行登录命令")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(store.newAlias.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    Button("我已手动登录，保存当前") {
+                        store.saveCurrentAccount(
+                            agentId: agentId,
+                            alias: store.newAlias,
+                            email: store.newEmail,
+                            note: store.newNote
+                        )
+                    }
+                    .controlSize(.small)
+                    .disabled(store.newAlias.trimmingCharacters(in: .whitespaces).isEmpty || store.isSwitching)
+                }
+            } else {
+                HStack {
+                    Spacer()
+                    Button("取消") { store.closeAccountForm() }
+                        .controlSize(.small)
+                    Button("保存当前账号") {
+                        store.saveCurrentAccount(
+                            agentId: agentId,
+                            alias: store.newAlias,
+                            email: store.newEmail,
+                            note: store.newNote
+                        )
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.newAlias.trimmingCharacters(in: .whitespaces).isEmpty || store.isSwitching)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.06))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.accentColor.opacity(0.25), lineWidth: 1)
+        )
+        .cornerRadius(8)
+    }
+}
+
+// MARK: - Floating Status Bar Panel
+
+final class FloatingMenuPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+// MARK: - AppDelegate
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem!
+    private var panel: FloatingMenuPanel!
+    private let store = SagyStore()
+    private var outsideClickMonitor: Any?
+    private var escKeyMonitor: Any?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            button.title = ""
+            applyStatusIcon(symbolName: "bolt.fill", tooltip: "sagy")
+            button.action = #selector(togglePanel(_:))
+            button.target = self
+        }
+
+        setupFloatingPanel()
+
+        store.onStatusBarUpdate = { [weak self] symbolName, tooltip in
+            DispatchQueue.main.async {
+                self?.applyStatusIcon(symbolName: symbolName, tooltip: tooltip)
+            }
+        }
+        store.startAutoRefresh()
+
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            if let p = self?.panel, p.isVisible {
+                self?.hidePanel()
+            }
+        }
+
+        escKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53, let p = self?.panel, p.isVisible {
+                self?.hidePanel()
+                return nil
+            }
+            return event
+        }
+
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(handleExternalOpenRequest),
+            name: openPopoverNotification,
+            object: nil
+        )
+    }
+
+    private func setupFloatingPanel() {
+        let p = FloatingMenuPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 580),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = .statusBar
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+
+        let vibrancy = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 420, height: 580))
+        vibrancy.material = .popover
+        vibrancy.blendingMode = .behindWindow
+        vibrancy.state = .active
+        vibrancy.wantsLayer = true
+        vibrancy.layer?.cornerRadius = 12
+        vibrancy.layer?.masksToBounds = true
+        vibrancy.layer?.borderWidth = 0.5
+        vibrancy.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        let hosting = NSHostingController(rootView: PopoverRootView(store: store))
+        hosting.sizingOptions = []
+        hosting.view.frame = vibrancy.bounds
+        hosting.view.autoresizingMask = [.width, .height]
+        vibrancy.addSubview(hosting.view)
+
+        p.contentView = vibrancy
+        panel = p
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DistributedNotificationCenter.default().removeObserver(self)
+        if let monitor = outsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let monitor = escKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if singleInstanceLockFd >= 0 {
+            flock(singleInstanceLockFd, LOCK_UN)
+            close(singleInstanceLockFd)
+            singleInstanceLockFd = -1
+        }
+    }
+
+    private func applyStatusIcon(symbolName: String, tooltip: String) {
+        guard let button = statusItem.button else { return }
+        button.title = ""
+        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "sagy")?.withSymbolConfiguration(config) {
+            img.isTemplate = true
+            button.image = img
+        } else {
+            button.title = "⚡"
+        }
+        button.toolTip = tooltip
+    }
+
+    private var lastClickPoint: NSPoint?
+
+    private func positionPanelUnderStatusButton(useMouseLocation: Bool) {
+        let width: CGFloat = 420
+        let height: CGFloat = 580
+
+        var anchorX: CGFloat?
+        var targetScreen: NSScreen?
+
+        if useMouseLocation {
+            let mouseLoc = NSEvent.mouseLocation
+            lastClickPoint = mouseLoc
+            anchorX = mouseLoc.x
+            targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) })
+        } else if let saved = lastClickPoint {
+            anchorX = saved.x
+            targetScreen = NSScreen.screens.first(where: { NSMouseInRect(saved, $0.frame, false) })
+        }
+
+        if anchorX == nil, let button = statusItem.button, let btnWindow = button.window {
+            let btnInWindow = button.convert(button.bounds, to: nil)
+            let btnScreenRect = btnWindow.convertToScreen(btnInWindow)
+            anchorX = btnScreenRect.midX
+            targetScreen = btnWindow.screen
+        }
+
+        let screen = targetScreen ?? NSScreen.main ?? NSScreen.screens.first
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let resolvedAnchorX = anchorX ?? (visibleFrame.maxX - width / 2.0 - 12)
+
+        var x = resolvedAnchorX - width / 2.0
+        x = max(visibleFrame.minX + 8, min(x, visibleFrame.maxX - width - 8))
+        let y = visibleFrame.maxY - height - 6
+
+        panel.setFrame(NSRect(x: round(x), y: round(y), width: width, height: height), display: true)
+    }
+
+    private func showPanel(forceQuota: Bool = false, useMouseLocation: Bool = false) {
+        store.refresh(forceQuota: forceQuota)
+        store.loadConfig()
+        positionPanelUnderStatusButton(useMouseLocation: useMouseLocation)
+        panel.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    private func hidePanel() {
+        panel.orderOut(nil)
+    }
+
+    @objc private func handleExternalOpenRequest() {
+        DispatchQueue.main.async { [weak self] in
+            self?.showPanel(forceQuota: true, useMouseLocation: false)
+        }
+    }
+
+    @objc private func togglePanel(_ sender: AnyObject?) {
+        if panel.isVisible {
+            hidePanel()
+        } else {
+            showPanel(forceQuota: false, useMouseLocation: true)
+        }
+    }
+}
+
+// Enforce strictly single instance before launching NSApplication.
+if !acquireSingleInstanceLock() {
+    DistributedNotificationCenter.default().postNotificationName(
+        openPopoverNotification,
+        object: nil,
+        userInfo: nil,
+        deliverImmediately: true
+    )
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+    exit(0)
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()
