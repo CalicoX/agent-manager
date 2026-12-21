@@ -1189,9 +1189,11 @@ function collectCodex(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUsageRe
 
   if (installed && latestPrimary) {
     const label =
-      latestPrimary.window_minutes && latestPrimary.window_minutes >= 60
-        ? `${Math.round(latestPrimary.window_minutes / 60)}h`
-        : "5h";
+      latestPrimary.window_minutes && latestPrimary.window_minutes >= 1440 && latestPrimary.window_minutes % 1440 === 0
+        ? `${Math.round(latestPrimary.window_minutes / 1440)}d`
+        : latestPrimary.window_minutes && latestPrimary.window_minutes >= 60
+          ? `${Math.round(latestPrimary.window_minutes / 60)}h`
+          : "5h";
     windows.push(
       buildQuotaWindow({
         label,

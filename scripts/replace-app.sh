@@ -22,4 +22,4 @@ if [ -f "$PLIST" ]; then
 fi
 
 open "$APP_DST"
-echo "✔ 已替换为新版 /Applications/Sagy.app (v0.4.0) 并启动"
+echo "✔ 已替换为新版 /Applications/Sagy.app (v0.4.1) 并启动"
