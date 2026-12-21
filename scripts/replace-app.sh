@@ -31,4 +31,4 @@ elif [ -f "$PLIST" ]; then
 fi
 
 open "$APP_DST"
-echo "✔ 已替换为新版 /Applications/Agent Manager.app (v0.5.1) 并启动"
+echo "✔ 已替换为新版 /Applications/Agent Manager.app (v0.5.2) 并启动"

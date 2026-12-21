@@ -3,6 +3,7 @@ import Cocoa
 import Darwin
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Design Tokens
 
@@ -65,7 +66,7 @@ private func acquireSingleInstanceLock() -> Bool {
 }
 
 private var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.1"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.2"
 }
 
 // MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
@@ -534,6 +535,7 @@ final class SagyStore: ObservableObject {
     @Published var editEmail: String = ""
     @Published var editNote: String = ""
     @Published var pendingDelete: PendingDelete?
+    @Published var draggingAgentId: String?
 
     enum AccountSheetMode {
         case none
@@ -822,6 +824,24 @@ final class SagyStore: ObservableObject {
         withAnimation(SagyTheme.spring) {
             appConfig = copyConfig(agentOrder: order)
         }
+        updateConfig("agent-order", order.joined(separator: ","))
+    }
+
+    func reorderAgent(from sourceId: String, to targetId: String) {
+        guard sourceId != targetId else { return }
+        var order = orderedInstalledAgents.map { $0.id }
+        guard let fromIdx = order.firstIndex(of: sourceId),
+              let toIdx = order.firstIndex(of: targetId) else { return }
+        let item = order.remove(at: fromIdx)
+        order.insert(item, at: toIdx)
+        withAnimation(SagyTheme.spring) {
+            appConfig = copyConfig(agentOrder: order)
+        }
+    }
+
+    func persistAgentOrder() {
+        let order = orderedInstalledAgents.map { $0.id }
+        guard !order.isEmpty else { return }
         updateConfig("agent-order", order.joined(separator: ","))
     }
 
@@ -2403,7 +2423,7 @@ struct SettingsView: View {
 
                 HStack {
                     Text("预警阈值").font(.system(size: 12.5))
-                    Spacer()
+                    Spacer(minLength: 8)
                     Picker("", selection: Binding(
                         get: { store.appConfig?.lowQuotaAlertPercent ?? 15 },
                         set: { store.setLowQuotaAlertPercent($0) }
@@ -2414,13 +2434,14 @@ struct SettingsView: View {
                         Text("剩余 ≤30%").tag(30)
                     }
                     .labelsHidden()
-                    .frame(width: 112)
+                    .pickerStyle(.menu)
+                    .fixedSize()
                     .controlSize(.small)
                 }
 
                 HStack {
                     Text("自动刷新间隔").font(.system(size: 12.5))
-                    Spacer()
+                    Spacer(minLength: 8)
                     Picker("", selection: Binding(
                         get: { store.appConfig?.refreshIntervalSeconds ?? 60 },
                         set: { store.setRefreshInterval($0) }
@@ -2431,13 +2452,14 @@ struct SettingsView: View {
                         Text("5 分钟").tag(300)
                     }
                     .labelsHidden()
-                    .frame(width: 112)
+                    .pickerStyle(.menu)
+                    .fixedSize()
                     .controlSize(.small)
                 }
 
                 HStack {
                     Text("配置文件目录").font(.system(size: 12.5))
-                    Spacer()
+                    Spacer(minLength: 8)
                     Button("打开") { store.openConfigFolder() }
                         .controlSize(.small)
                 }
@@ -2446,34 +2468,36 @@ struct SettingsView: View {
             settingsGroup("全局快捷键") {
                 HStack {
                     Text("唤起/隐藏面板").font(.system(size: 12.5))
-                    Spacer()
+                    Spacer(minLength: 8)
                     Picker("", selection: Binding(
                         get: { store.appConfig?.hotkeys?.togglePanel ?? "ctrl+opt+s" },
                         set: { store.setHotkeyToggle($0) }
                     )) {
-                        Text("⌃⌥S").tag("ctrl+opt+s")
-                        Text("⌘⇧S").tag("cmd+shift+s")
-                        Text("⌃⌥Space").tag("ctrl+opt+space")
+                        Text("⌃ ⌥ S").tag("ctrl+opt+s")
+                        Text("⌘ ⇧ S").tag("cmd+shift+s")
+                        Text("⌃ ⌥ Space").tag("ctrl+opt+space")
                         Text("关闭").tag("")
                     }
                     .labelsHidden()
-                    .frame(width: 112)
+                    .pickerStyle(.menu)
+                    .fixedSize()
                     .controlSize(.small)
                 }
 
                 HStack {
                     Text("切 AGY 下一号").font(.system(size: 12.5))
-                    Spacer()
+                    Spacer(minLength: 8)
                     Picker("", selection: Binding(
                         get: { store.appConfig?.hotkeys?.switchAntigravity ?? "ctrl+opt+a" },
                         set: { store.setHotkeySwitch($0) }
                     )) {
-                        Text("⌃⌥A").tag("ctrl+opt+a")
-                        Text("⌘⇧A").tag("cmd+shift+a")
+                        Text("⌃ ⌥ A").tag("ctrl+opt+a")
+                        Text("⌘ ⇧ A").tag("cmd+shift+a")
                         Text("关闭").tag("")
                     }
                     .labelsHidden()
-                    .frame(width: 112)
+                    .pickerStyle(.menu)
+                    .fixedSize()
                     .controlSize(.small)
                 }
             }
@@ -2506,46 +2530,47 @@ struct SettingsView: View {
                         .font(.system(size: 10.5))
                         .foregroundColor(.secondary)
                 } else {
-                    ForEach(Array(ordered.enumerated()), id: \.element.id) { idx, agent in
-                        HStack(spacing: 6) {
-                            Toggle(isOn: Binding(
-                                get: { !(store.appConfig?.hiddenAgentIds ?? []).contains(agent.id) },
-                                set: { store.setAgentHidden(agent.id, hidden: !$0) }
-                            )) {
-                                Text(agent.name).font(.system(size: 12.5))
+                    VStack(spacing: 4) {
+                        ForEach(ordered) { agent in
+                            HStack(spacing: 8) {
+                                Toggle(isOn: Binding(
+                                    get: { !(store.appConfig?.hiddenAgentIds ?? []).contains(agent.id) },
+                                    set: { store.setAgentHidden(agent.id, hidden: !$0) }
+                                )) {
+                                    Text(agent.name).font(.system(size: 12.5))
+                                }
+                                .toggleStyle(.checkbox)
+                                .controlSize(.small)
+                                Spacer()
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(.secondary.opacity(0.65))
+                                    .frame(width: 22, height: 22)
+                                    .help("拖动排序")
                             }
-                            .toggleStyle(.checkbox)
-                            .controlSize(.small)
-                            Spacer()
-                            Button {
-                                store.moveAgent(agent.id, direction: Int.min)
-                            } label: {
-                                Image(systemName: "arrow.up.to.line").font(.system(size: 9.5))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(
+                                store.draggingAgentId == agent.id
+                                    ? SagyTheme.accentBlue.opacity(0.12)
+                                    : Color.clear
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .opacity(store.draggingAgentId == agent.id ? 0.65 : 1.0)
+                            .contentShape(Rectangle())
+                            .onDrag {
+                                store.draggingAgentId = agent.id
+                                return NSItemProvider(object: agent.id as NSString)
                             }
-                            .buttonStyle(.plain)
-                            .foregroundColor(.secondary)
-                            .disabled(idx == 0)
-                            .help("置顶")
-                            Button {
-                                store.moveAgent(agent.id, direction: -1)
-                            } label: {
-                                Image(systemName: "arrow.up").font(.system(size: 9.5))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundColor(.secondary)
-                            .disabled(idx == 0)
-                            .help("上移")
-                            Button {
-                                store.moveAgent(agent.id, direction: 1)
-                            } label: {
-                                Image(systemName: "arrow.down").font(.system(size: 9.5))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundColor(.secondary)
-                            .disabled(idx == ordered.count - 1)
-                            .help("下移")
+                            .onDrop(
+                                of: [UTType.text],
+                                delegate: AgentDropDelegate(targetId: agent.id, store: store)
+                            )
+                            .animation(SagyTheme.quickEase, value: store.draggingAgentId)
                         }
                     }
+                    .animation(SagyTheme.spring, value: store.appConfig?.agentOrder)
+                    .onDrop(of: [UTType.text], delegate: AgentContainerDropDelegate(store: store))
                 }
             }
 
@@ -2680,6 +2705,42 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SagyTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous))
+    }
+}
+
+// MARK: - Drag & Drop Reorder Delegates
+
+struct AgentDropDelegate: DropDelegate {
+    let targetId: String
+    let store: SagyStore
+
+    func dropEntered(info: DropInfo) {
+        guard let draggingId = store.draggingAgentId, draggingId != targetId else { return }
+        store.reorderAgent(from: draggingId, to: targetId)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        store.draggingAgentId = nil
+        store.persistAgentOrder()
+        return true
+    }
+}
+
+struct AgentContainerDropDelegate: DropDelegate {
+    let store: SagyStore
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        store.draggingAgentId = nil
+        store.persistAgentOrder()
+        return true
     }
 }
 
