@@ -1,4 +1,4 @@
-import { formatTokens } from "./agents/reset-calc.ts";
+import { formatCostUsd, formatTokens } from "./agents/reset-calc.ts";
 import type { AgentUsageReport, QuotaWindow, UsageDashboard } from "./types.ts";
 
 const useColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
@@ -110,29 +110,21 @@ export function renderUsageDashboard(dashboard: UsageDashboard, showAll = false)
 
     // Usage metrics
     const usageChunks: string[] = [];
+    const formatBucket = (label: string, u: NonNullable<AgentUsageReport["usage"]["today"]>, tail: string) => {
+      if (u.totalTokens > 0) {
+        const cost = u.estimatedCostUsd ? ` ${c.dim(`≈${formatCostUsd(u.estimatedCostUsd)}`)}` : "";
+        return `${label}: ${c.bold(formatTokens(u.totalTokens))} tok (${tail})${cost}`;
+      }
+      return `${label}: ${u.turns} 轮 / ${u.sessions} 会话`;
+    };
     if (agent.usage.last5h) {
-      const u = agent.usage.last5h;
-      usageChunks.push(
-        u.totalTokens > 0
-          ? `近5h: ${c.bold(formatTokens(u.totalTokens))} tok (${u.turns} 轮)`
-          : `近5h: ${u.turns} 轮 / ${u.sessions} 会话`,
-      );
+      usageChunks.push(formatBucket("近5h", agent.usage.last5h, `${agent.usage.last5h.turns} 轮`));
     }
     if (agent.usage.today) {
-      const u = agent.usage.today;
-      usageChunks.push(
-        u.totalTokens > 0
-          ? `今日: ${c.bold(formatTokens(u.totalTokens))} tok (${u.turns} 轮)`
-          : `今日: ${u.turns} 轮 / ${u.sessions} 会话`,
-      );
+      usageChunks.push(formatBucket("今日", agent.usage.today, `${agent.usage.today.turns} 轮`));
     }
     if (agent.usage.last7d) {
-      const u = agent.usage.last7d;
-      usageChunks.push(
-        u.totalTokens > 0
-          ? `近7d: ${formatTokens(u.totalTokens)} tok (${u.sessions} 会话)`
-          : `近7d: ${u.turns} 轮 / ${u.sessions} 会话`,
-      );
+      usageChunks.push(formatBucket("近7d", agent.usage.last7d, `${agent.usage.last7d.sessions} 会话`));
     }
     if (usageChunks.length > 0) {
       lines.push(`  用量  ${usageChunks.join("  |  ")}`);
@@ -140,8 +132,9 @@ export function renderUsageDashboard(dashboard: UsageDashboard, showAll = false)
       lines.push(c.dim("  用量  近 7 天无本地日志记录（或该客户端未落盘本地用量）"));
     }
 
-    // Per-agent account profile summary (generic for every agent)
-    if (agent.id !== "antigravity" && agent.profiles && agent.profiles.length > 0) {
+    // Per-agent account profile summary (when no per-account quota breakdown exists)
+    const hasAccountQuotas = Boolean(agent.accountQuotas && agent.accountQuotas.length > 0);
+    if (!hasAccountQuotas && agent.id !== "antigravity" && agent.profiles && agent.profiles.length > 0) {
       const chips = agent.profiles
         .map((profile) => {
           const emailPart = profile.email ? ` (${profile.email})` : "";

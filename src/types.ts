@@ -32,12 +32,22 @@ export interface AgentResetRule {
   label?: string;
 }
 
+export interface HotkeyConfig {
+  togglePanel?: string;
+  switchAntigravity?: string;
+}
+
 export interface SagyConfig {
   version: number;
   vaultServicePrefix: string;
   notifications: boolean;
   refreshIntervalSeconds: number;
   hiddenAgentIds: string[];
+  agentOrder?: string[];
+  collapsedAgentIds?: string[];
+  quotaAlertsEnabled?: boolean;
+  lowQuotaAlertPercent?: number;
+  hotkeys?: HotkeyConfig;
   keychainSlots: KeychainSlotConfig[];
   desktop: DesktopConfig;
   agentResets: Record<string, AgentResetRule>;
@@ -114,6 +124,26 @@ export interface TokenUsageStats {
   totalTokens: number;
   turns: number;
   sessions: number;
+  estimatedCostUsd?: number;
+}
+
+export interface DailyUsagePoint {
+  date: string;
+  totalTokens: number;
+  turns: number;
+  estimatedCostUsd?: number;
+}
+
+export interface QuotaAlert {
+  kind: "low" | "recovered";
+  agentId: string;
+  agentName: string;
+  alias?: string;
+  label: string;
+  remainingPercent?: number;
+  suggestedAlias?: string;
+  title: string;
+  message: string;
 }
 
 export interface AgentAccountQuota {
@@ -144,7 +174,11 @@ export interface AgentUsageReport {
     today?: TokenUsageStats;
     last7d?: TokenUsageStats;
   };
+  dailyTrend?: DailyUsagePoint[];
   windows: QuotaWindow[];
+  supportsAutoLogin?: boolean;
+  loginHint?: string;
+  previousAlias?: string | null;
   /** Unified per-account summary for every agent */
   profiles?: AgentAccountQuota[];
   /** Legacy Antigravity per-account quota breakdown */
@@ -159,5 +193,7 @@ export interface UsageDashboard {
   agyProfiles: ProfileMeta[];
   installedCount: number;
   totalScanned: number;
+  hasLowQuota?: boolean;
+  alerts?: QuotaAlert[];
   agents: AgentUsageReport[];
 }

@@ -6,16 +6,22 @@ import { getAgentProfiles, getSagyDir, getTelemetryDir, loadProfiles } from "../
 import type {
   AgentAccountQuota,
   AgentUsageReport,
+  DailyUsagePoint,
   QuotaWindow,
   SagyConfig,
   TokenUsageStats,
   UsageDashboard,
 } from "../types.ts";
+import { getBuiltinAccountSpec } from "./account-adapters.ts";
+import { evaluateQuotaAlerts } from "./quota-alerts.ts";
 import {
+  buildEmptyDailyTrend,
   buildQuotaWindow,
   computeConfiguredReset,
   computeRollingBlockReset,
   emptyTokenStats,
+  estimateTokenCostUsd,
+  localDateKey,
   startOfLocalDayMs,
 } from "./reset-calc.ts";
 
@@ -428,15 +434,141 @@ function parseTimestampMs(raw: unknown): number | null {
   return null;
 }
 
-function finalizeUsageBuckets(buckets: {
-  last5h: TokenUsageStats;
-  today: TokenUsageStats;
-  last7d: TokenUsageStats;
-}): AgentUsageReport["usage"] {
+interface CachedQuotaWindow {
+  label: string;
+  usedPercent?: number;
+  resetsAt?: string;
+  resetsInText?: string;
+}
+
+interface AccountCacheEntry {
+  updatedAt?: string;
+  planNote?: string;
+  accountEmail?: string;
+  windows?: CachedQuotaWindow[];
+}
+
+interface AccountsTelemetryFile {
+  accounts: Record<string, AccountCacheEntry>;
+}
+
+function hydrateCachedWindowsGeneric(
+  cachedWindows: CachedQuotaWindow[] | undefined,
+  nowMs: number,
+): QuotaWindow[] {
+  if (!cachedWindows?.length) return [];
+  return cachedWindows.map((w) => {
+    const resetsAtMs = parseTimestampMs(w.resetsAt) ?? undefined;
+    if (resetsAtMs !== undefined && resetsAtMs <= nowMs) {
+      return {
+        label: w.label,
+        usedPercent: 0,
+        remainingPercent: 100,
+        resetsAt: new Date(resetsAtMs).toISOString(),
+        resetsInSeconds: 0,
+        resetsInText: "已重置",
+        source: "exact" as const,
+      };
+    }
+    const win = buildQuotaWindow({
+      label: w.label,
+      usedPercent: w.usedPercent,
+      resetsAtMs,
+      nowMs,
+      source: "exact",
+    });
+    if (!win.resetsInText && w.resetsInText) {
+      win.resetsInText = w.resetsInText;
+    }
+    return win;
+  });
+}
+
+function readAccountsTelemetry(sagyDir: string, agentId: string): AccountsTelemetryFile {
+  const loaded = readTelemetryJson<AccountsTelemetryFile>(sagyDir, `${agentId}-accounts`);
+  if (loaded?.accounts && typeof loaded.accounts === "object") {
+    return loaded;
+  }
+  return { accounts: {} };
+}
+
+function saveAccountTelemetryWindows(
+  sagyDir: string,
+  agentId: string,
+  aliasKey: string,
+  windows: QuotaWindow[],
+  nowMs: number,
+  extra?: { planNote?: string; accountEmail?: string },
+): void {
+  const exactWindows = windows.filter((w) => w.source === "exact");
+  if (exactWindows.length === 0) return;
+  const file = readAccountsTelemetry(sagyDir, agentId);
+  file.accounts[aliasKey] = {
+    updatedAt: new Date(nowMs).toISOString(),
+    planNote: extra?.planNote ?? file.accounts[aliasKey]?.planNote,
+    accountEmail: extra?.accountEmail ?? file.accounts[aliasKey]?.accountEmail,
+    windows: exactWindows.map((w) => ({
+      label: w.label,
+      usedPercent: w.usedPercent,
+      resetsAt: w.resetsAt,
+      resetsInText: w.resetsInText,
+    })),
+  };
+  writeTelemetryJson(sagyDir, `${agentId}-accounts`, file);
+}
+
+function createDailyTrendAccumulator(nowMs: number) {
+  const points = buildEmptyDailyTrend(nowMs, 7);
+  const byDate = new Map<string, DailyUsagePoint>(points.map((p) => [p.date, p]));
+  return {
+    add(
+      tsMs: number,
+      delta: { input: number; output: number; cacheRead: number; cacheWrite: number },
+      agentId: string,
+    ): void {
+      const point = byDate.get(localDateKey(tsMs));
+      if (!point) return;
+      const total = delta.input + delta.output + delta.cacheRead + delta.cacheWrite;
+      point.totalTokens += total;
+      point.turns += 1;
+      if (total > 0) {
+        const fakeStats: TokenUsageStats = {
+          inputTokens: delta.input,
+          outputTokens: delta.output,
+          cacheReadTokens: delta.cacheRead,
+          cacheWriteTokens: delta.cacheWrite,
+          totalTokens: total,
+          turns: 1,
+          sessions: 1,
+        };
+        point.estimatedCostUsd =
+          Math.round(((point.estimatedCostUsd ?? 0) + estimateTokenCostUsd(agentId, fakeStats)) * 1000) /
+          1000;
+      }
+    },
+    finalize(): DailyUsagePoint[] | undefined {
+      return points.some((p) => p.turns > 0 || p.totalTokens > 0) ? points : undefined;
+    },
+  };
+}
+
+function finalizeUsageBuckets(
+  buckets: {
+    last5h: TokenUsageStats;
+    today: TokenUsageStats;
+    last7d: TokenUsageStats;
+  },
+  agentId?: string,
+): AgentUsageReport["usage"] {
+  const attachCost = (s: TokenUsageStats): TokenUsageStats => {
+    if (!agentId || s.totalTokens <= 0) return s;
+    const cost = estimateTokenCostUsd(agentId, s);
+    return cost > 0 ? { ...s, estimatedCostUsd: cost } : s;
+  };
   const usage: AgentUsageReport["usage"] = {};
-  if (buckets.last5h.turns > 0 || buckets.last5h.sessions > 0) usage.last5h = buckets.last5h;
-  if (buckets.today.turns > 0 || buckets.today.sessions > 0) usage.today = buckets.today;
-  if (buckets.last7d.turns > 0 || buckets.last7d.sessions > 0) usage.last7d = buckets.last7d;
+  if (buckets.last5h.turns > 0 || buckets.last5h.sessions > 0) usage.last5h = attachCost(buckets.last5h);
+  if (buckets.today.turns > 0 || buckets.today.sessions > 0) usage.today = attachCost(buckets.today);
+  if (buckets.last7d.turns > 0 || buckets.last7d.sessions > 0) usage.last7d = attachCost(buckets.last7d);
   return usage;
 }
 
@@ -485,6 +617,7 @@ function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]): AgentU
   const last5h = emptyTokenStats();
   const today = emptyTokenStats();
   const last7d = emptyTokenStats();
+  const dailyAcc = createDailyTrendAccumulator(env.nowMs);
   const sessions5h = new Set<string>();
   const sessionsToday = new Set<string>();
   const sessions7d = new Set<string>();
@@ -563,6 +696,7 @@ function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]): AgentU
 
         if (isTurn) {
           addTokens(last7d, delta);
+          dailyAcc.add(ts, delta, "antigravity");
           sessions7d.add(sessionId);
           if (ts >= todayStart) {
             addTokens(today, delta);
@@ -749,7 +883,8 @@ function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]): AgentU
     surfaces: { cliPath, appPath, configDir },
     accountLabel: finalAccountLabel,
     authStatus,
-    usage: finalizeUsageBuckets({ last5h, today, last7d }),
+    usage: finalizeUsageBuckets({ last5h, today, last7d }, "antigravity"),
+    dailyTrend: dailyAcc.finalize(),
     windows,
     accountQuotas,
     lastActivityAt: lastActivityMs > 0 ? new Date(lastActivityMs).toISOString() : undefined,
@@ -779,6 +914,7 @@ function collectClaudeCode(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUs
   const last5h = emptyTokenStats();
   const today = emptyTokenStats();
   const last7d = emptyTokenStats();
+  const dailyAcc = createDailyTrendAccumulator(env.nowMs);
   const sessions5h = new Set<string>();
   const sessionsToday = new Set<string>();
   const sessions7d = new Set<string>();
@@ -833,6 +969,7 @@ function collectClaudeCode(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUs
         if (delta.input + delta.output + delta.cacheRead + delta.cacheWrite <= 0) continue;
 
         addTokens(last7d, delta);
+        dailyAcc.add(ts, delta, "claude-code");
         sessions7d.add(file.filePath);
         if (ts >= todayStart) {
           addTokens(today, delta);
@@ -885,6 +1022,14 @@ function collectClaudeCode(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUs
         }),
       );
     }
+    const claudeState = getAgentProfiles(loadProfiles(env.sagyDir), "claude-code");
+    saveAccountTelemetryWindows(
+      env.sagyDir,
+      "claude-code",
+      claudeState.activeAlias ?? "__default__",
+      windows,
+      env.nowMs,
+    );
   } else if (installed) {
     const block = computeRollingBlockReset(activityTimestamps, 5, env.nowMs);
     if (block) {
@@ -919,7 +1064,8 @@ function collectClaudeCode(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUs
     category: "hybrid",
     installed,
     surfaces: { cliPath, appPath, configDir },
-    usage: finalizeUsageBuckets({ last5h, today, last7d }),
+    usage: finalizeUsageBuckets({ last5h, today, last7d }, "claude-code"),
+    dailyTrend: dailyAcc.finalize(),
     windows,
     lastActivityAt: lastActivityMs > 0 ? new Date(lastActivityMs).toISOString() : undefined,
     notes,
@@ -947,6 +1093,7 @@ function collectCodex(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUsageRe
   const last5h = emptyTokenStats();
   const today = emptyTokenStats();
   const last7d = emptyTokenStats();
+  const dailyAcc = createDailyTrendAccumulator(env.nowMs);
   const sessions5h = new Set<string>();
   const sessionsToday = new Set<string>();
   const sessions7d = new Set<string>();
@@ -1007,6 +1154,7 @@ function collectCodex(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUsageRe
           };
           if (delta.input + delta.output + delta.cacheRead > 0) {
             addTokens(last7d, delta);
+            dailyAcc.add(ts, delta, "codex");
             sessions7d.add(file.filePath);
             if (ts >= todayStart) {
               addTokens(today, delta);
@@ -1070,6 +1218,17 @@ function collectCodex(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUsageRe
     );
   }
 
+  if (installed && windows.length > 0) {
+    const codexState = getAgentProfiles(loadProfiles(env.sagyDir), "codex");
+    saveAccountTelemetryWindows(
+      env.sagyDir,
+      "codex",
+      codexState.activeAlias ?? "__default__",
+      windows,
+      env.nowMs,
+    );
+  }
+
   if (windows.length === 0 && installed && env.config.agentResets.codex) {
     const w = computeConfiguredReset(env.config.agentResets.codex, env.nowMs);
     if (w) windows.push(w);
@@ -1081,7 +1240,8 @@ function collectCodex(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUsageRe
     category: "hybrid",
     installed,
     surfaces: { cliPath, appPath, configDir },
-    usage: finalizeUsageBuckets({ last5h, today, last7d }),
+    usage: finalizeUsageBuckets({ last5h, today, last7d }, "codex"),
+    dailyTrend: dailyAcc.finalize(),
     windows,
     lastActivityAt: lastActivityMs > 0 ? new Date(lastActivityMs).toISOString() : undefined,
     notes,
@@ -1108,6 +1268,7 @@ function collectGeminiCli(env: ScanEnvironment): AgentUsageReport {
   const last5h = emptyTokenStats();
   const today = emptyTokenStats();
   const last7d = emptyTokenStats();
+  const dailyAcc = createDailyTrendAccumulator(env.nowMs);
 
   if (installed && fs.existsSync(tmpDir)) {
     const chatFiles = collectRecentFiles(tmpDir, {
@@ -1141,6 +1302,7 @@ function collectGeminiCli(env: ScanEnvironment): AgentUsageReport {
             cacheWrite: 0,
           };
           addTokens(last7d, delta);
+          dailyAcc.add(ts, delta, "gemini-cli");
           counted7d = true;
           if (ts >= todayStart) {
             addTokens(today, delta);
@@ -1171,7 +1333,8 @@ function collectGeminiCli(env: ScanEnvironment): AgentUsageReport {
     category: "cli",
     installed,
     surfaces: { cliPath, configDir },
-    usage: finalizeUsageBuckets({ last5h, today, last7d }),
+    usage: finalizeUsageBuckets({ last5h, today, last7d }, "gemini-cli"),
+    dailyTrend: dailyAcc.finalize(),
     windows,
     lastActivityAt: lastActivityMs > 0 ? new Date(lastActivityMs).toISOString() : undefined,
     notes,
@@ -1195,6 +1358,7 @@ function collectOpenCode(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUsag
   const last5h = emptyTokenStats();
   const today = emptyTokenStats();
   const last7d = emptyTokenStats();
+  const dailyAcc = createDailyTrendAccumulator(env.nowMs);
   const sessions5h = new Set<string>();
   const sessionsToday = new Set<string>();
   const sessions7d = new Set<string>();
@@ -1232,6 +1396,7 @@ function collectOpenCode(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUsag
         if (delta.input + delta.output + delta.cacheRead + delta.cacheWrite <= 0) continue;
         const sid = msg.sessionID ?? path.dirname(file.filePath);
         addTokens(last7d, delta);
+        dailyAcc.add(ts, delta, "opencode");
         sessions7d.add(sid);
         if (ts >= todayStart) {
           addTokens(today, delta);
@@ -1263,7 +1428,8 @@ function collectOpenCode(env: ScanEnvironment, apps: DiscoveredApp[]): AgentUsag
     category: "hybrid",
     installed,
     surfaces: { cliPath, appPath, configDir },
-    usage: finalizeUsageBuckets({ last5h, today, last7d }),
+    usage: finalizeUsageBuckets({ last5h, today, last7d }, "opencode"),
+    dailyTrend: dailyAcc.finalize(),
     windows,
     lastActivityAt: lastActivityMs > 0 ? new Date(lastActivityMs).toISOString() : undefined,
     notes: [],
@@ -1697,22 +1863,71 @@ export function scanAllAgents(env: ScanEnvironment): UsageDashboard {
 
   for (const agent of agents) {
     const state = getAgentProfiles(store, agent.id);
+    const adapterSpec = getBuiltinAccountSpec(agent.id);
+    agent.supportsAutoLogin =
+      agent.id === "antigravity" || Boolean(adapterSpec?.login?.login?.length);
+    agent.loginHint = adapterSpec?.login?.hint;
+    agent.previousAlias = state.previousAlias;
+
+    // Load unified per-account cached windows for any agent that records them.
+    const accountsCache = readAccountsTelemetry(env.sagyDir, agent.id).accounts;
     const quotaByAlias = new Map(
       (agent.accountQuotas ?? []).map((entry) => [entry.alias, entry]),
     );
-    agent.profiles = state.profiles.map((profile) => {
+
+    const sortedProfiles = [...state.profiles].sort((a, b) => {
+      if (a.alias === state.activeAlias) return -1;
+      if (b.alias === state.activeAlias) return 1;
+      return 0;
+    });
+
+    agent.profiles = sortedProfiles.map((profile) => {
+      const isActive = profile.alias === state.activeAlias;
       const quota = quotaByAlias.get(profile.alias);
+      const cached = accountsCache[profile.alias];
+      const cachedWindows = hydrateCachedWindowsGeneric(cached?.windows, env.nowMs);
+      const resolvedWindows =
+        quota && quota.windows.length > 0
+          ? quota.windows
+          : isActive && agent.windows.length > 0
+            ? agent.windows
+            : cachedWindows;
       return {
         alias: profile.alias,
-        email: profile.email ?? quota?.email,
+        email: profile.email ?? quota?.email ?? cached?.accountEmail,
         note: profile.note,
-        isActive: profile.alias === state.activeAlias,
-        updatedAt: quota?.updatedAt ?? profile.updatedAt,
-        windows: quota?.windows ?? [],
-        planNote: quota?.planNote,
+        isActive,
+        updatedAt: quota?.updatedAt ?? cached?.updatedAt ?? profile.updatedAt,
+        windows: resolvedWindows,
+        planNote: quota?.planNote ?? cached?.planNote,
       };
     });
+
+    if (
+      !agent.accountQuotas &&
+      agent.profiles.length > 0 &&
+      agent.profiles.some((p) => p.windows.length > 0)
+    ) {
+      agent.accountQuotas = agent.profiles;
+    }
   }
+
+  // Apply custom agent ordering from config.json when present.
+  const customOrder = env.config.agentOrder ?? [];
+  if (customOrder.length > 0) {
+    const rank = new Map(customOrder.map((id, idx) => [id, idx]));
+    const baseIndex = new Map(agents.map((a, idx) => [a.id, idx]));
+    agents.sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id)! : customOrder.length + (baseIndex.get(a.id) ?? 0);
+      const rb = rank.has(b.id) ? rank.get(b.id)! : customOrder.length + (baseIndex.get(b.id) ?? 0);
+      return ra - rb;
+    });
+  }
+
+  const alertEval = evaluateQuotaAlerts(agents, env.config, env.sagyDir, {
+    persist: false,
+    nowMs: env.nowMs,
+  });
 
   const installedCount = agents.filter((a) => a.installed).length;
 
@@ -1722,6 +1937,8 @@ export function scanAllAgents(env: ScanEnvironment): UsageDashboard {
     agyProfiles: agyState.profiles,
     installedCount,
     totalScanned: agents.length,
+    hasLowQuota: alertEval.hasLowQuota,
+    alerts: alertEval.alerts,
     agents,
   };
 }

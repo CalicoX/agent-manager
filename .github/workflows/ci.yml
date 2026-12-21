@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build and sign Sagy.app
+        run: npm run build:app
+
+      - name: Verify app bundle
+        run: |
+          test -d dist/Sagy.app
+          codesign --verify --deep --strict dist/Sagy.app

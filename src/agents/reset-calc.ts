@@ -1,4 +1,10 @@
-import type { AgentResetRule, QuotaWindow, ResetSource, TokenUsageStats } from "../types.ts";
+import type {
+  AgentResetRule,
+  DailyUsagePoint,
+  QuotaWindow,
+  ResetSource,
+  TokenUsageStats,
+} from "../types.ts";
 
 export function emptyTokenStats(): TokenUsageStats {
   return {
@@ -215,4 +221,85 @@ export function computeConfiguredReset(
 export function startOfLocalDayMs(nowMs: number): number {
   const d = new Date(nowMs);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+}
+
+export function localDateKey(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function buildEmptyDailyTrend(nowMs: number, days = 7): DailyUsagePoint[] {
+  const points: DailyUsagePoint[] = [];
+  const todayStart = startOfLocalDayMs(nowMs);
+  for (let i = days - 1; i >= 0; i--) {
+    const dayMs = todayStart - i * 24 * 3600 * 1000;
+    points.push({
+      date: localDateKey(dayMs),
+      totalTokens: 0,
+      turns: 0,
+    });
+  }
+  return points;
+}
+
+interface TokenPricing {
+  inputPerMillion: number;
+  outputPerMillion: number;
+  cacheReadPerMillion: number;
+  cacheWritePerMillion: number;
+}
+
+const DEFAULT_PRICING: TokenPricing = {
+  inputPerMillion: 2.0,
+  outputPerMillion: 8.0,
+  cacheReadPerMillion: 0.5,
+  cacheWritePerMillion: 2.0,
+};
+
+const AGENT_PRICING: Record<string, TokenPricing> = {
+  "claude-code": {
+    inputPerMillion: 3.0,
+    outputPerMillion: 15.0,
+    cacheReadPerMillion: 0.3,
+    cacheWritePerMillion: 3.75,
+  },
+  codex: {
+    inputPerMillion: 2.5,
+    outputPerMillion: 10.0,
+    cacheReadPerMillion: 1.25,
+    cacheWritePerMillion: 2.5,
+  },
+  antigravity: {
+    inputPerMillion: 1.25,
+    outputPerMillion: 5.0,
+    cacheReadPerMillion: 0.31,
+    cacheWritePerMillion: 1.25,
+  },
+  "gemini-cli": {
+    inputPerMillion: 1.25,
+    outputPerMillion: 5.0,
+    cacheReadPerMillion: 0.31,
+    cacheWritePerMillion: 1.25,
+  },
+};
+
+export function estimateTokenCostUsd(agentId: string, stats: TokenUsageStats): number {
+  if (stats.totalTokens <= 0) return 0;
+  const pricing = AGENT_PRICING[agentId] ?? DEFAULT_PRICING;
+  const cost =
+    (stats.inputTokens / 1_000_000) * pricing.inputPerMillion +
+    (stats.outputTokens / 1_000_000) * pricing.outputPerMillion +
+    (stats.cacheReadTokens / 1_000_000) * pricing.cacheReadPerMillion +
+    (stats.cacheWriteTokens / 1_000_000) * pricing.cacheWritePerMillion;
+  return Math.round(cost * 1000) / 1000;
+}
+
+export function formatCostUsd(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return "";
+  if (usd < 0.01) return "<$0.01";
+  if (usd >= 10) return `$${usd.toFixed(1)}`;
+  return `$${usd.toFixed(2)}`;
 }

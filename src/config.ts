@@ -41,6 +41,14 @@ export function createDefaultConfig(): SagyConfig {
     notifications: true,
     refreshIntervalSeconds: 60,
     hiddenAgentIds: [],
+    agentOrder: [],
+    collapsedAgentIds: [],
+    quotaAlertsEnabled: true,
+    lowQuotaAlertPercent: 15,
+    hotkeys: {
+      togglePanel: "ctrl+opt+s",
+      switchAntigravity: "ctrl+opt+a",
+    },
     keychainSlots: [
       {
         id: "unified",
@@ -115,6 +123,22 @@ export function loadConfig(sagyDir = getSagyDir()): SagyConfig {
           ? raw.refreshIntervalSeconds
           : defaults.refreshIntervalSeconds,
       hiddenAgentIds: Array.isArray(raw.hiddenAgentIds) ? raw.hiddenAgentIds : defaults.hiddenAgentIds,
+      agentOrder: Array.isArray(raw.agentOrder) ? raw.agentOrder : defaults.agentOrder,
+      collapsedAgentIds: Array.isArray(raw.collapsedAgentIds)
+        ? raw.collapsedAgentIds
+        : defaults.collapsedAgentIds,
+      quotaAlertsEnabled:
+        typeof raw.quotaAlertsEnabled === "boolean"
+          ? raw.quotaAlertsEnabled
+          : defaults.quotaAlertsEnabled,
+      lowQuotaAlertPercent:
+        typeof raw.lowQuotaAlertPercent === "number" && raw.lowQuotaAlertPercent > 0
+          ? Math.max(5, Math.min(80, Math.round(raw.lowQuotaAlertPercent)))
+          : defaults.lowQuotaAlertPercent,
+      hotkeys: {
+        ...defaults.hotkeys,
+        ...(raw.hotkeys ?? {}),
+      },
       keychainSlots:
         Array.isArray(raw.keychainSlots) && raw.keychainSlots.length > 0
           ? raw.keychainSlots

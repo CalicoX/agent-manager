@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Cocoa
 import Darwin
 import Foundation
@@ -21,6 +22,171 @@ private func acquireSingleInstanceLock() -> Bool {
     _ = pidText.withCString { write(fd, $0, strlen($0)) }
     singleInstanceLockFd = fd
     return true
+}
+
+private var appVersionString: String {
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
+}
+
+// MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
+
+private func carbonHotKeyHandler(
+    nextHandler: EventHandlerCallRef?,
+    event: EventRef?,
+    userData: UnsafeMutableRawPointer?
+) -> OSStatus {
+    guard let userData, let event else { return OSStatus(eventNotHandledErr) }
+    let manager = Unmanaged<GlobalHotKeyManager>.fromOpaque(userData).takeUnretainedValue()
+    var hotKeyID = EventHotKeyID()
+    let status = GetEventParameter(
+        event,
+        EventParamName(kEventParamDirectObject),
+        EventParamType(typeEventHotKeyID),
+        nil,
+        MemoryLayout<EventHotKeyID>.size,
+        nil,
+        &hotKeyID
+    )
+    if status == noErr {
+        DispatchQueue.main.async {
+            manager.dispatch(id: hotKeyID.id)
+        }
+    }
+    return noErr
+}
+
+final class GlobalHotKeyManager {
+    static let togglePanelID: UInt32 = 1
+    static let switchAgyID: UInt32 = 2
+    private static let signature: OSType = 0x53414759 // "SAGY"
+
+    var onTogglePanel: (() -> Void)?
+    var onSwitchAntigravity: (() -> Void)?
+
+    private var eventHandlerRef: EventHandlerRef?
+    private var hotKeyRefs: [EventHotKeyRef] = []
+
+    init() {
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            carbonHotKeyHandler,
+            1,
+            &eventType,
+            selfPtr,
+            &eventHandlerRef
+        )
+    }
+
+    deinit {
+        unregisterAll()
+        if let handler = eventHandlerRef {
+            RemoveEventHandler(handler)
+        }
+    }
+
+    func unregisterAll() {
+        for ref in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        hotKeyRefs.removeAll()
+    }
+
+    func apply(toggleSpec: String?, switchSpec: String?) {
+        unregisterAll()
+        if let spec = toggleSpec, !spec.isEmpty {
+            register(id: Self.togglePanelID, spec: spec)
+        }
+        if let spec = switchSpec, !spec.isEmpty {
+            register(id: Self.switchAgyID, spec: spec)
+        }
+    }
+
+    fileprivate func dispatch(id: UInt32) {
+        switch id {
+        case Self.togglePanelID:
+            onTogglePanel?()
+        case Self.switchAgyID:
+            onSwitchAntigravity?()
+        default:
+            break
+        }
+    }
+
+    private func register(id: UInt32, spec: String) {
+        guard let parsed = parseHotkeySpec(spec) else { return }
+        var ref: EventHotKeyRef?
+        let hkID = EventHotKeyID(signature: Self.signature, id: id)
+        let status = RegisterEventHotKey(
+            parsed.keyCode,
+            parsed.modifiers,
+            hkID,
+            GetApplicationEventTarget(),
+            0,
+            &ref
+        )
+        if status == noErr, let ref {
+            hotKeyRefs.append(ref)
+        }
+    }
+
+    private func parseHotkeySpec(_ spec: String) -> (keyCode: UInt32, modifiers: UInt32)? {
+        let parts = spec.lowercased().split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }
+        guard !parts.isEmpty else { return nil }
+
+        var modifiers: UInt32 = 0
+        var keyToken: String?
+        for token in parts {
+            switch token {
+            case "ctrl", "control":
+                modifiers |= UInt32(controlKey)
+            case "opt", "option", "alt":
+                modifiers |= UInt32(optionKey)
+            case "shift":
+                modifiers |= UInt32(shiftKey)
+            case "cmd", "command":
+                modifiers |= UInt32(cmdKey)
+            default:
+                keyToken = token
+            }
+        }
+        guard modifiers != 0, let keyToken, let keyCode = keyCodeMap[keyToken] else { return nil }
+        return (keyCode, modifiers)
+    }
+
+    private let keyCodeMap: [String: UInt32] = [
+        "a": UInt32(kVK_ANSI_A),
+        "b": UInt32(kVK_ANSI_B),
+        "c": UInt32(kVK_ANSI_C),
+        "d": UInt32(kVK_ANSI_D),
+        "e": UInt32(kVK_ANSI_E),
+        "f": UInt32(kVK_ANSI_F),
+        "g": UInt32(kVK_ANSI_G),
+        "h": UInt32(kVK_ANSI_H),
+        "i": UInt32(kVK_ANSI_I),
+        "j": UInt32(kVK_ANSI_J),
+        "k": UInt32(kVK_ANSI_K),
+        "l": UInt32(kVK_ANSI_L),
+        "m": UInt32(kVK_ANSI_M),
+        "n": UInt32(kVK_ANSI_N),
+        "o": UInt32(kVK_ANSI_O),
+        "p": UInt32(kVK_ANSI_P),
+        "q": UInt32(kVK_ANSI_Q),
+        "r": UInt32(kVK_ANSI_R),
+        "s": UInt32(kVK_ANSI_S),
+        "t": UInt32(kVK_ANSI_T),
+        "u": UInt32(kVK_ANSI_U),
+        "v": UInt32(kVK_ANSI_V),
+        "w": UInt32(kVK_ANSI_W),
+        "x": UInt32(kVK_ANSI_X),
+        "y": UInt32(kVK_ANSI_Y),
+        "z": UInt32(kVK_ANSI_Z),
+        "space": UInt32(kVK_Space),
+    ]
 }
 
 // MARK: - Data Models (matching `sagy usage --json` & `sagy status --json`)
@@ -53,6 +219,29 @@ struct TokenUsageStats: Decodable {
     let totalTokens: Int
     let turns: Int
     let sessions: Int
+    let estimatedCostUsd: Double?
+}
+
+struct DailyUsagePoint: Decodable, Identifiable {
+    let date: String
+    let totalTokens: Int
+    let turns: Int
+    let estimatedCostUsd: Double?
+    var id: String { date }
+}
+
+struct QuotaAlert: Decodable, Identifiable {
+    let kind: String
+    let agentId: String
+    let agentName: String
+    let alias: String?
+    let label: String
+    let remainingPercent: Double?
+    let suggestedAlias: String?
+    let title: String
+    let message: String
+
+    var id: String { "\(kind)-\(agentId)-\(alias ?? "_")-\(label)" }
 }
 
 struct UsageBuckets: Decodable {
@@ -89,7 +278,11 @@ struct AgentReport: Decodable, Identifiable {
     let accountLabel: String?
     let authStatus: String?
     let usage: UsageBuckets
+    let dailyTrend: [DailyUsagePoint]?
     let windows: [QuotaWindow]
+    let supportsAutoLogin: Bool?
+    let loginHint: String?
+    let previousAlias: String?
     let profiles: [AgentAccountQuota]?
     let accountQuotas: [AgentAccountQuota]?
     let lastActivityAt: String?
@@ -102,6 +295,8 @@ struct UsageDashboard: Decodable {
     let agyProfiles: [ProfileMeta]
     let installedCount: Int
     let totalScanned: Int
+    let hasLowQuota: Bool?
+    let alerts: [QuotaAlert]?
     let agents: [AgentReport]
 }
 
@@ -113,15 +308,33 @@ struct StatusPayload: Decodable {
     let profiles: [ProfileMeta]
 }
 
+struct HotkeyConfig: Decodable, Equatable {
+    let togglePanel: String?
+    let switchAntigravity: String?
+}
+
 struct AppConfig: Decodable {
     let notifications: Bool
     let refreshIntervalSeconds: Int
     let hiddenAgentIds: [String]
+    let agentOrder: [String]?
+    let collapsedAgentIds: [String]?
+    let quotaAlertsEnabled: Bool?
+    let lowQuotaAlertPercent: Int?
+    let hotkeys: HotkeyConfig?
 }
 
 struct ConfigPayload: Decodable {
     let config: AppConfig
     let configPath: String
+}
+
+struct ClaudeHookStatusPayload: Decodable {
+    let enabled: Bool
+    let settingsPath: String
+    let hookPath: String
+    let currentCommand: String?
+    let managedBySagy: Bool
 }
 
 struct RuntimeHints: Decodable {
@@ -140,7 +353,6 @@ enum SagyRunner {
             return (customBin, [])
         }
 
-        // Load build-time hints bundled inside Sagy.app/Contents/Resources/runtime.json
         var hints: RuntimeHints?
         if let resURL = Bundle.main.resourceURL {
             let hintsURL = resURL.appendingPathComponent("runtime.json")
@@ -151,7 +363,6 @@ enum SagyRunner {
 
         let nodeBin = resolveNodeBinary(preferred: hints?.nodePath)
 
-        // 1. Prefer bundled sagy-core inside Sagy.app/Contents/Resources/sagy-core/bin/sagy.mjs
         if let resURL = Bundle.main.resourceURL {
             let bundled = resURL.appendingPathComponent("sagy-core/bin/sagy.mjs").path
             if fm.fileExists(atPath: bundled), let node = nodeBin {
@@ -159,7 +370,6 @@ enum SagyRunner {
             }
         }
 
-        // 2. Check repo path recorded at build time
         if let repoDir = hints?.repoDir {
             let repoBin = URL(fileURLWithPath: repoDir).appendingPathComponent("bin/sagy.mjs").path
             if fm.fileExists(atPath: repoBin), let node = nodeBin {
@@ -167,7 +377,6 @@ enum SagyRunner {
             }
         }
 
-        // 3. Check sibling ../bin/sagy.mjs relative to binary
         let selfURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         let siblingBin = selfURL.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("bin/sagy.mjs").path
@@ -251,6 +460,11 @@ enum SagyRunner {
 
 // MARK: - Observable Store
 
+struct PendingDelete: Equatable {
+    let agentId: String
+    let alias: String
+}
+
 final class SagyStore: ObservableObject {
     @Published var dashboard: UsageDashboard?
     @Published var desktopRunning: Bool = false
@@ -264,6 +478,8 @@ final class SagyStore: ObservableObject {
     @Published var showingSettings: Bool = false
     @Published var settingsTab: Int = 0
     @Published var appConfig: AppConfig?
+    @Published var claudeHookEnabled: Bool = false
+    @Published var claudeHookBusy: Bool = false
     @Published var accountSheetMode: AccountSheetMode = .none
     @Published var accountFormAgentId: String = "antigravity"
     @Published var newAlias: String = ""
@@ -273,6 +489,7 @@ final class SagyStore: ObservableObject {
     @Published var editingAlias: String?
     @Published var editEmail: String = ""
     @Published var editNote: String = ""
+    @Published var pendingDelete: PendingDelete?
 
     enum AccountSheetMode {
         case none
@@ -281,6 +498,7 @@ final class SagyStore: ObservableObject {
     }
 
     var onStatusBarUpdate: ((String, String) -> Void)?
+    var onHotkeysChanged: ((HotkeyConfig?) -> Void)?
 
     private var timer: Timer?
     private var addPollTimer: Timer?
@@ -293,6 +511,7 @@ final class SagyStore: ObservableObject {
     func startAutoRefresh() {
         refresh()
         loadConfig()
+        loadClaudeHookStatus()
         configureTimer()
     }
 
@@ -312,18 +531,45 @@ final class SagyStore: ObservableObject {
         (dashboard?.agents ?? []).filter { $0.installed }
     }
 
+    var orderedInstalledAgents: [AgentReport] {
+        let installed = installedAgents
+        let order = appConfig?.agentOrder ?? []
+        guard !order.isEmpty else { return installed }
+        var rank: [String: Int] = [:]
+        for (idx, id) in order.enumerated() {
+            rank[id] = idx
+        }
+        return installed.enumerated().sorted { lhs, rhs in
+            let rl = rank[lhs.element.id] ?? (order.count + lhs.offset)
+            let rr = rank[rhs.element.id] ?? (order.count + rhs.offset)
+            return rl < rr
+        }.map { $0.element }
+    }
+
     var visibleAgents: [AgentReport] {
         let hidden = Set(appConfig?.hiddenAgentIds ?? [])
-        return installedAgents.filter { !hidden.contains($0.id) }
+        return orderedInstalledAgents.filter { !hidden.contains($0.id) }
+    }
+
+    var lowQuotaAlerts: [QuotaAlert] {
+        (dashboard?.alerts ?? []).filter { $0.kind == "low" }
+    }
+
+    func isCollapsed(_ agentId: String) -> Bool {
+        (appConfig?.collapsedAgentIds ?? []).contains(agentId)
+    }
+
+    func agentReport(_ agentId: String) -> AgentReport? {
+        dashboard?.agents.first(where: { $0.id == agentId })
     }
 
     func agentName(_ agentId: String) -> String {
-        installedAgents.first(where: { $0.id == agentId })?.name ?? agentId
+        agentReport(agentId)?.name ?? agentId
     }
 
     func refresh(forceQuota: Bool = false) {
         isLoading = true
-        var args = ["usage", "--json", "--no-auth-check"]
+        var args = ["usage", "--json", "--no-auth-check", "--notify-alerts"]
         if forceQuota {
             args.append("--refresh")
         }
@@ -356,6 +602,33 @@ final class SagyStore: ObservableObject {
                   let payload = try? JSONDecoder().decode(ConfigPayload.self, from: data) else { return }
             self.appConfig = payload.config
             self.configureTimer()
+            self.onHotkeysChanged?(payload.config.hotkeys)
+        }
+    }
+
+    func loadClaudeHookStatus() {
+        SagyRunner.run(["hook", "claude", "status", "--json"]) { [weak self] code, stdout, _ in
+            guard let self, code == 0, let data = stdout.data(using: .utf8),
+                  let status = try? JSONDecoder().decode(ClaudeHookStatusPayload.self, from: data) else { return }
+            self.claudeHookEnabled = status.enabled
+        }
+    }
+
+    func setClaudeHookEnabled(_ enabled: Bool) {
+        claudeHookBusy = true
+        let action = enabled ? "enable" : "disable"
+        SagyRunner.run(["hook", "claude", action, "--json"]) { [weak self] code, stdout, stderr in
+            guard let self else { return }
+            self.claudeHookBusy = false
+            if code == 0, let data = stdout.data(using: .utf8),
+               let status = try? JSONDecoder().decode(ClaudeHookStatusPayload.self, from: data) {
+                self.claudeHookEnabled = status.enabled
+                self.flashToast(enabled ? "已启用 Claude Code statusLine 钩子" : "已关闭 Claude Code 钩子")
+                self.refresh()
+            } else {
+                let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.errorMessage = err.isEmpty ? "配置 Claude Hook 失败 (exit \(code))" : err
+            }
         }
     }
 
@@ -366,6 +639,7 @@ final class SagyStore: ObservableObject {
                let payload = try? JSONDecoder().decode(ConfigPayload.self, from: data) {
                 self.appConfig = payload.config
                 self.configureTimer()
+                self.onHotkeysChanged?(payload.config.hotkeys)
                 self.errorMessage = nil
             } else {
                 let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -374,29 +648,92 @@ final class SagyStore: ObservableObject {
         }
     }
 
+    private func copyConfig(
+        notifications: Bool? = nil,
+        refreshIntervalSeconds: Int? = nil,
+        hiddenAgentIds: [String]? = nil,
+        agentOrder: [String]? = nil,
+        collapsedAgentIds: [String]? = nil,
+        quotaAlertsEnabled: Bool? = nil,
+        lowQuotaAlertPercent: Int? = nil,
+        hotkeys: HotkeyConfig? = nil
+    ) -> AppConfig {
+        AppConfig(
+            notifications: notifications ?? appConfig?.notifications ?? true,
+            refreshIntervalSeconds: refreshIntervalSeconds ?? appConfig?.refreshIntervalSeconds ?? 60,
+            hiddenAgentIds: hiddenAgentIds ?? appConfig?.hiddenAgentIds ?? [],
+            agentOrder: agentOrder ?? appConfig?.agentOrder ?? [],
+            collapsedAgentIds: collapsedAgentIds ?? appConfig?.collapsedAgentIds ?? [],
+            quotaAlertsEnabled: quotaAlertsEnabled ?? appConfig?.quotaAlertsEnabled ?? true,
+            lowQuotaAlertPercent: lowQuotaAlertPercent ?? appConfig?.lowQuotaAlertPercent ?? 15,
+            hotkeys: hotkeys ?? appConfig?.hotkeys
+        )
+    }
+
     func setNotifications(_ enabled: Bool) {
-        appConfig = appConfig.map { AppConfig(notifications: enabled, refreshIntervalSeconds: $0.refreshIntervalSeconds, hiddenAgentIds: $0.hiddenAgentIds) }
+        appConfig = copyConfig(notifications: enabled)
         updateConfig("notifications", enabled ? "true" : "false")
     }
 
+    func setQuotaAlertsEnabled(_ enabled: Bool) {
+        appConfig = copyConfig(quotaAlertsEnabled: enabled)
+        updateConfig("quota-alerts", enabled ? "true" : "false")
+    }
+
+    func setLowQuotaAlertPercent(_ percent: Int) {
+        appConfig = copyConfig(lowQuotaAlertPercent: percent)
+        updateConfig("low-quota-alert", String(percent))
+    }
+
     func setRefreshInterval(_ seconds: Int) {
-        if let current = appConfig {
-            appConfig = AppConfig(notifications: current.notifications, refreshIntervalSeconds: seconds, hiddenAgentIds: current.hiddenAgentIds)
-        }
+        appConfig = copyConfig(refreshIntervalSeconds: seconds)
         updateConfig("refresh-interval", String(seconds))
     }
 
+    func setHotkeyToggle(_ spec: String) {
+        let next = HotkeyConfig(togglePanel: spec, switchAntigravity: appConfig?.hotkeys?.switchAntigravity)
+        appConfig = copyConfig(hotkeys: next)
+        onHotkeysChanged?(next)
+        updateConfig("hotkey-toggle", spec.isEmpty ? "none" : spec)
+    }
+
+    func setHotkeySwitch(_ spec: String) {
+        let next = HotkeyConfig(togglePanel: appConfig?.hotkeys?.togglePanel, switchAntigravity: spec)
+        appConfig = copyConfig(hotkeys: next)
+        onHotkeysChanged?(next)
+        updateConfig("hotkey-switch", spec.isEmpty ? "none" : spec)
+    }
+
     func setAgentHidden(_ agentId: String, hidden: Bool) {
-        guard let current = appConfig else { return }
-        var ids = Set(current.hiddenAgentIds)
-        if hidden {
-            ids.insert(agentId)
-        } else {
-            ids.remove(agentId)
-        }
+        var ids = Set(appConfig?.hiddenAgentIds ?? [])
+        if hidden { ids.insert(agentId) } else { ids.remove(agentId) }
         let list = Array(ids)
-        appConfig = AppConfig(notifications: current.notifications, refreshIntervalSeconds: current.refreshIntervalSeconds, hiddenAgentIds: list)
-        updateConfig("hidden-agents", list.joined(separator: ","))
+        appConfig = copyConfig(hiddenAgentIds: list)
+        updateConfig("hidden-agents", list.isEmpty ? "none" : list.joined(separator: ","))
+    }
+
+    func toggleAgentCollapsed(_ agentId: String) {
+        var ids = Set(appConfig?.collapsedAgentIds ?? [])
+        if ids.contains(agentId) { ids.remove(agentId) } else { ids.insert(agentId) }
+        let list = Array(ids)
+        appConfig = copyConfig(collapsedAgentIds: list)
+        updateConfig("collapsed-agents", list.isEmpty ? "none" : list.joined(separator: ","))
+    }
+
+    func moveAgent(_ agentId: String, direction: Int) {
+        var order = orderedInstalledAgents.map { $0.id }
+        guard let idx = order.firstIndex(of: agentId) else { return }
+        let target: Int
+        if direction == Int.min {
+            target = 0
+        } else {
+            target = idx + direction
+        }
+        guard target >= 0, target < order.count, target != idx else { return }
+        let item = order.remove(at: idx)
+        order.insert(item, at: target)
+        appConfig = copyConfig(agentOrder: order)
+        updateConfig("agent-order", order.joined(separator: ","))
     }
 
     func toggleNext(agentId: String) {
@@ -443,19 +780,40 @@ final class SagyStore: ObservableObject {
         }
     }
 
+    func rollback(agentId: String) {
+        guard !isSwitching else { return }
+        isSwitching = true
+        errorMessage = nil
+        onStatusBarUpdate?("arrow.uturn.backward.circle", "sagy · 正在回滚 \(agentName(agentId))...")
+
+        SagyRunner.run(["rollback", "--agent", agentId]) { [weak self] code, _, stderr in
+            guard let self else { return }
+            self.isSwitching = false
+            if code == 0 {
+                self.flashToast("已回滚 \(self.agentName(agentId)) 到上一凭证")
+                self.refresh(forceQuota: true)
+            } else {
+                let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.errorMessage = err.isEmpty ? "回滚失败 (exit \(code))" : err
+                self.updateMenuBarTitle()
+            }
+        }
+    }
+
     func openSaveCurrentSheet(agentId: String) {
-        let profiles = dashboard?.agents.first(where: { $0.id == agentId })?.profiles ?? []
+        let profiles = agentReport(agentId)?.profiles ?? []
         accountFormAgentId = agentId
         newAlias = profiles.isEmpty ? "personal" : ""
         newEmail = ""
         newNote = ""
         errorMessage = nil
         editingAlias = nil
+        pendingDelete = nil
         accountSheetMode = .saveCurrent
     }
 
     func openAddNewSheet(agentId: String) {
-        let profiles = dashboard?.agents.first(where: { $0.id == agentId })?.profiles ?? []
+        let profiles = agentReport(agentId)?.profiles ?? []
         let existing = Set(profiles.map { $0.alias })
         if !existing.contains("work") {
             newAlias = "work"
@@ -469,6 +827,7 @@ final class SagyStore: ObservableObject {
         newNote = ""
         errorMessage = nil
         editingAlias = nil
+        pendingDelete = nil
         accountSheetMode = .addNew
     }
 
@@ -598,7 +957,23 @@ final class SagyStore: ObservableObject {
         updateMenuBarTitle()
     }
 
-    func removeAccount(agentId: String, alias: String) {
+    func requestDeleteAccount(agentId: String, alias: String) {
+        accountSheetMode = .none
+        editingAlias = nil
+        pendingDelete = PendingDelete(agentId: agentId, alias: alias)
+    }
+
+    func cancelDeleteAccount() {
+        pendingDelete = nil
+    }
+
+    func confirmDeleteAccount() {
+        guard let target = pendingDelete else { return }
+        pendingDelete = nil
+        removeAccount(agentId: target.agentId, alias: target.alias)
+    }
+
+    private func removeAccount(agentId: String, alias: String) {
         guard !isSwitching, !isAddingAccount else { return }
         isSwitching = true
         SagyRunner.run(["remove", alias, "--agent", agentId]) { [weak self] code, _, stderr in
@@ -620,6 +995,7 @@ final class SagyStore: ObservableObject {
         editEmail = profile.email ?? ""
         editNote = profile.note ?? ""
         accountSheetMode = .none
+        pendingDelete = nil
     }
 
     func cancelEdit() {
@@ -683,8 +1059,13 @@ final class SagyStore: ObservableObject {
     }
 
     private func updateMenuBarTitle() {
-        let tip = activeAlias.map { "sagy · 当前账号: \($0)" } ?? "sagy"
-        onStatusBarUpdate?("bolt.fill", tip)
+        let hasLow = dashboard?.hasLowQuota == true
+        let symbol = hasLow ? "bolt.badge.exclamationmark" : "bolt.fill"
+        var tip = activeAlias.map { "sagy · 当前账号: \($0)" } ?? "sagy"
+        if let firstAlert = lowQuotaAlerts.first {
+            tip = "sagy · 低额度预警: \(firstAlert.message)"
+        }
+        onStatusBarUpdate?(symbol, tip)
     }
 
     private func flashToast(_ msg: String) {
@@ -697,159 +1078,22 @@ final class SagyStore: ObservableObject {
     }
 }
 
-// MARK: - SwiftUI Popover View
+// MARK: - Reusable Form & Confirmation Cards
 
-struct PopoverRootView: View {
+struct AccountFormCard: View {
     @ObservedObject var store: SagyStore
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-
-            if let err = store.errorMessage {
-                bannerView(text: err, color: .red, icon: "exclamationmark.triangle.fill") {
-                    store.errorMessage = nil
-                }
-            } else if let toast = store.successToast {
-                bannerView(text: toast, color: .green, icon: "checkmark.circle.fill") {
-                    store.successToast = nil
-                }
-            }
-
-            if store.showingSettings {
-                SettingsView(store: store)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if store.editingAlias != nil {
-                            profileEditCard
-                        }
-                        if store.accountSheetMode != .none {
-                            accountFormCard
-                        }
-                        agentsSection
-                    }
-                    .padding(12)
-                }
-                .frame(maxHeight: .infinity)
-            }
-
-            Divider()
-            footerBar
-        }
-        .frame(width: 420, height: 580)
-    }
-
-    private var headerBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "bolt.circle.fill")
-                .font(.system(size: 16))
-                .foregroundColor(.accentColor)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text("sagy")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("v0.3.2")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundColor(.secondary)
-                }
-                Text("全 Agent 多账号切换 & 用量")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-            Button {
-                store.refresh(forceQuota: true)
-            } label: {
-                Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise")
-                    .font(.system(size: 12))
-            }
-            .buttonStyle(.borderless)
-            .help("刷新状态与用量")
-            .disabled(store.isLoading)
-
-            Button {
-                store.showingSettings.toggle()
-            } label: {
-                Image(systemName: store.showingSettings ? "gearshape.fill" : "gearshape")
-                    .font(.system(size: 12))
-            }
-            .buttonStyle(.borderless)
-            .help("设置")
-
-            Button {
-                NSApplication.shared.terminate(nil)
-            } label: {
-                Image(systemName: "power")
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
-            }
-            .buttonStyle(.borderless)
-            .help("退出 sagy 状态栏")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-    }
-
-    private func bannerView(text: String, color: Color, icon: String, onDismiss: @escaping () -> Void) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 11))
-                .foregroundColor(color)
-            Text(text)
-                .font(.system(size: 11))
-                .lineLimit(2)
-            Spacer()
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9))
-                    .foregroundColor(.secondary)
-            }
-            .buttonStyle(.borderless)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(color.opacity(0.12))
-    }
-
-    private var agentsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("已安装的 AI AGENT (\(store.visibleAgents.count))")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(.secondary)
-                Spacer()
-                if store.launchAtLogin {
-                    Text("开机自启")
-                        .font(.system(size: 9))
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            if store.visibleAgents.isEmpty {
-                Text(store.isLoading ? "正在扫描本机 Agent CLI 与 Desktop App..." : "主面板暂无显示的 AI Agent（可在设置中调整显示/隐藏）")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.04))
-                    .cornerRadius(8)
-            } else {
-                ForEach(store.visibleAgents) { agent in
-                    AgentRowCard(store: store, agent: agent)
-                }
-            }
-        }
-    }
-
-    private var accountFormCard: some View {
         let agentId = store.accountFormAgentId
-        let agent = store.agentName(agentId)
+        let report = store.agentReport(agentId)
+        let agentName = report?.name ?? agentId
         let isAddMode = store.accountSheetMode == .addNew
+        let supportsAutoLogin = report?.supportsAutoLogin ?? false
+        let loginHint = report?.loginHint
+
         return VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("\(agent) · \(isAddMode ? "登录新账号" : "保存当前登录")")
+                Text("\(agentName) · \(isAddMode ? "登录新账号" : "保存当前登录")")
                     .font(.system(size: 11.5, weight: .semibold))
                 Spacer()
                 Button {
@@ -863,10 +1107,18 @@ struct PopoverRootView: View {
             }
 
             if isAddMode {
-                Text("自动登录仅支持部分 Agent；其他 Agent 请先在客户端登录新账号，再点下方「我已手动登录，保存当前」。")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if supportsAutoLogin {
+                    Text("支持自动注销并启动登录流程；若你已在客户端手动登录，也可直接保存当前快照。")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    let hintSuffix = loginHint.map { "（参考命令: \($0)）" } ?? ""
+                    Text("该 Agent 暂不支持自动登录\(hintSuffix)。请先在客户端登录新账号，然后点击下方「保存当前账号」。")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             TextField("别名（仅英文字母/数字，如 personal / work）", text: $store.newAlias)
@@ -893,7 +1145,7 @@ struct PopoverRootView: View {
                         .controlSize(.mini)
                 }
                 .padding(.top, 2)
-            } else if isAddMode {
+            } else if isAddMode && supportsAutoLogin {
                 VStack(spacing: 6) {
                     Button {
                         store.addAccountViaLogin(
@@ -904,12 +1156,12 @@ struct PopoverRootView: View {
                         )
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "safari")
+                            Image(systemName: "terminal")
                             Text("打开终端执行登录命令")
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 3)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -958,11 +1210,15 @@ struct PopoverRootView: View {
         )
         .cornerRadius(8)
     }
+}
 
-    private var profileEditCard: some View {
+struct ProfileEditCard: View {
+    @ObservedObject var store: SagyStore
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("编辑账号 \(store.editingAlias ?? "")（\(store.editingAgentId ?? "")）")
+                Text("编辑账号 \(store.editingAlias ?? "")（\(store.agentName(store.editingAgentId ?? ""))）")
                     .font(.system(size: 11.5, weight: .semibold))
                 Spacer()
                 Button {
@@ -997,6 +1253,227 @@ struct PopoverRootView: View {
                 .stroke(Color.accentColor.opacity(0.25), lineWidth: 1)
         )
         .cornerRadius(8)
+    }
+}
+
+struct DeleteConfirmCard: View {
+    @ObservedObject var store: SagyStore
+    let target: PendingDelete
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "trash.fill")
+                    .font(.system(size: 11))
+                    .foregroundColor(.red)
+                Text("确认移除账号 \(target.alias)？")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+            }
+            Text("将从 \(store.agentName(target.agentId)) 中移除该账号及其 Keychain 快照，操作不可撤销。")
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("取消") {
+                    store.cancelDeleteAccount()
+                }
+                .controlSize(.small)
+                Button("确认删除") {
+                    store.confirmDeleteAccount()
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+            }
+        }
+        .padding(10)
+        .background(Color.red.opacity(0.07))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.red.opacity(0.28), lineWidth: 1)
+        )
+        .cornerRadius(8)
+    }
+}
+
+// MARK: - SwiftUI Popover View
+
+struct PopoverRootView: View {
+    @ObservedObject var store: SagyStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+
+            if let err = store.errorMessage {
+                bannerView(text: err, color: .red, icon: "exclamationmark.triangle.fill") {
+                    store.errorMessage = nil
+                }
+            } else if let toast = store.successToast {
+                bannerView(text: toast, color: .green, icon: "checkmark.circle.fill") {
+                    store.successToast = nil
+                }
+            } else if !store.showingSettings, let alert = store.lowQuotaAlerts.first {
+                lowQuotaBanner(alert)
+            }
+
+            if store.showingSettings {
+                SettingsView(store: store)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let pending = store.pendingDelete {
+                            DeleteConfirmCard(store: store, target: pending)
+                        }
+                        if store.editingAlias != nil {
+                            ProfileEditCard(store: store)
+                        }
+                        if store.accountSheetMode != .none {
+                            AccountFormCard(store: store)
+                        }
+                        agentsSection
+                    }
+                    .padding(12)
+                }
+                .frame(maxHeight: .infinity)
+            }
+
+            Divider()
+            footerBar
+        }
+        .frame(width: 420, height: 590)
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: store.dashboard?.hasLowQuota == true ? "exclamationmark.triangle.fill" : "bolt.circle.fill")
+                .font(.system(size: 16))
+                .foregroundColor(store.dashboard?.hasLowQuota == true ? .orange : .accentColor)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text("sagy")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("v\(appVersionString)")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Text("全 Agent 多账号切换 & 用量")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Button {
+                store.refresh(forceQuota: true)
+            } label: {
+                Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise")
+                    .font(.system(size: 12))
+            }
+            .buttonStyle(.borderless)
+            .help("刷新状态与用量")
+            .disabled(store.isLoading)
+
+            Button {
+                store.showingSettings.toggle()
+                if store.showingSettings {
+                    store.loadClaudeHookStatus()
+                }
+            } label: {
+                Image(systemName: store.showingSettings ? "gearshape.fill" : "gearshape")
+                    .font(.system(size: 12))
+            }
+            .buttonStyle(.borderless)
+            .help("设置")
+
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("退出 sagy 状态栏")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func lowQuotaBanner(_ alert: QuotaAlert) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11))
+                .foregroundColor(.orange)
+            Text(alert.message)
+                .font(.system(size: 10.5))
+                .lineLimit(2)
+            Spacer()
+            if let suggested = alert.suggestedAlias {
+                Button("切到 \(suggested)") {
+                    store.switchTo(agentId: alert.agentId, alias: suggested)
+                }
+                .controlSize(.mini)
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .disabled(store.isSwitching)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.12))
+    }
+
+    private func bannerView(text: String, color: Color, icon: String, onDismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 11))
+                .foregroundColor(color)
+            Text(text)
+                .font(.system(size: 11))
+                .lineLimit(2)
+            Spacer()
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(color.opacity(0.12))
+    }
+
+    private var agentsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("已安装的 AI AGENT (\(store.visibleAgents.count))")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                if let toggleHK = store.appConfig?.hotkeys?.togglePanel, !toggleHK.isEmpty {
+                    Text(formatHotkeyBadge(toggleHK))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if store.visibleAgents.isEmpty {
+                Text(store.isLoading ? "正在扫描本机 Agent CLI 与 Desktop App..." : "主面板暂无显示的 AI Agent（可在设置中调整显示/隐藏）")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.04))
+                    .cornerRadius(8)
+            } else {
+                ForEach(store.visibleAgents) { agent in
+                    AgentRowCard(store: store, agent: agent)
+                }
+            }
+        }
     }
 
     private var footerBar: some View {
@@ -1042,6 +1519,50 @@ struct PopoverRootView: View {
     }
 }
 
+private func formatHotkeyBadge(_ spec: String) -> String {
+    let parts = spec.lowercased().split(separator: "+").map { String($0) }
+    var out = ""
+    for p in parts {
+        switch p {
+        case "ctrl", "control": out += "⌃"
+        case "opt", "option", "alt": out += "⌥"
+        case "shift": out += "⇧"
+        case "cmd", "command": out += "⌘"
+        case "space": out += "Space"
+        default: out += p.uppercased()
+        }
+    }
+    return out
+}
+
+// MARK: - Mini 7-Day Trend Bar Chart
+
+struct MiniTrendChart: View {
+    let points: [DailyUsagePoint]
+
+    var body: some View {
+        let maxVal = max(1.0, points.map { Double($0.totalTokens > 0 ? $0.totalTokens : $0.turns) }.max() ?? 1.0)
+        HStack(alignment: .bottom, spacing: 3) {
+            ForEach(points) { pt in
+                let rawVal = Double(pt.totalTokens > 0 ? pt.totalTokens : pt.turns)
+                let height = rawVal <= 0 ? 2.0 : max(4.0, (rawVal / maxVal) * 20.0)
+                VStack(spacing: 1) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(rawVal > 0 ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.08))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: height)
+                    Text(String(pt.date.suffix(2)))
+                        .font(.system(size: 7, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                .help("\(pt.date): \(pt.totalTokens > 0 ? "\(pt.totalTokens) tok" : "\(pt.turns) 轮")")
+            }
+        }
+        .frame(height: 30)
+        .padding(.top, 2)
+    }
+}
+
 // MARK: - Agent Card
 
 struct AgentRowCard: View {
@@ -1052,9 +1573,23 @@ struct AgentRowCard: View {
         agent.profiles ?? agent.accountQuotas ?? []
     }
 
+    private var isCollapsed: Bool {
+        store.isCollapsed(agent.id)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
+                Button {
+                    store.toggleAgentCollapsed(agent.id)
+                } label: {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 12)
+                }
+                .buttonStyle(.borderless)
+
                 Circle()
                     .fill(agent.installed ? Color.green : Color.gray.opacity(0.4))
                     .frame(width: 7, height: 7)
@@ -1064,6 +1599,11 @@ struct AgentRowCard: View {
                     Text(acct)
                         .font(.system(size: 9.5))
                         .foregroundColor(.secondary)
+                        .lineLimit(1)
+                } else if isCollapsed, let active = profileList.first(where: { $0.isActive }) {
+                    Text(active.alias)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(.accentColor)
                         .lineLimit(1)
                 }
                 Spacer()
@@ -1087,7 +1627,7 @@ struct AgentRowCard: View {
                 }
             }
 
-            if agent.installed {
+            if agent.installed && !isCollapsed {
                 if profileList.isEmpty {
                     Text("尚未保存账号，点击下方「保存当前」为当前登录建立快照")
                         .font(.system(size: 10))
@@ -1142,6 +1682,10 @@ struct AgentRowCard: View {
                         .foregroundColor(.secondary)
                 }
 
+                if let trend = agent.dailyTrend, !trend.isEmpty {
+                    MiniTrendChart(points: trend)
+                }
+
                 HStack(spacing: 8) {
                     Button("保存当前") {
                         store.openSaveCurrentSheet(agentId: agent.id)
@@ -1154,6 +1698,16 @@ struct AgentRowCard: View {
                     .controlSize(.mini)
                     .buttonStyle(.borderedProminent)
                     .disabled(store.isSwitching || store.isAddingAccount)
+                    if let prev = agent.previousAlias, !prev.isEmpty {
+                        Button("回滚") {
+                            store.rollback(agentId: agent.id)
+                        }
+                        .controlSize(.mini)
+                        .buttonStyle(.borderless)
+                        .foregroundColor(.secondary)
+                        .help("回滚到上一个切换前的凭证（\(prev)）")
+                        .disabled(store.isSwitching)
+                    }
                     Spacer()
                 }
                 .padding(.top, 1)
@@ -1229,7 +1783,7 @@ struct AgentRowCard: View {
             }
             Divider()
             Button("移除账号 \(profile.alias)") {
-                store.removeAccount(agentId: agent.id, alias: profile.alias)
+                store.requestDeleteAccount(agentId: agent.id, alias: profile.alias)
             }
         }
     }
@@ -1320,18 +1874,28 @@ struct AgentRowCard: View {
         return .green
     }
 
+    private func fmtCost(_ usd: Double?) -> String {
+        guard let usd, usd > 0 else { return "" }
+        if usd < 0.01 { return "≈<$0.01" }
+        if usd >= 10 { return String(format: "≈$%.1f", usd) }
+        return String(format: "≈$%.2f", usd)
+    }
+
     private func buildMetricsText(_ usage: UsageBuckets) -> String {
         var parts: [String] = []
         if let u = usage.last5h {
-            parts.append(u.totalTokens > 0 ? "5h \(fmt(u.totalTokens))" : "5h \(u.turns)轮")
+            let cost = fmtCost(u.estimatedCostUsd)
+            parts.append(u.totalTokens > 0 ? "5h \(fmt(u.totalTokens))\(cost.isEmpty ? "" : " \(cost)")" : "5h \(u.turns)轮")
         }
         if let u = usage.today {
-            parts.append(u.totalTokens > 0 ? "今日 \(fmt(u.totalTokens))" : "今日 \(u.turns)轮")
+            let cost = fmtCost(u.estimatedCostUsd)
+            parts.append(u.totalTokens > 0 ? "今日 \(fmt(u.totalTokens))\(cost.isEmpty ? "" : " \(cost)")" : "今日 \(u.turns)轮")
         }
         if let u = usage.last7d {
-            parts.append(u.totalTokens > 0 ? "7d \(fmt(u.totalTokens))" : "7d \(u.turns)轮")
+            let cost = fmtCost(u.estimatedCostUsd)
+            parts.append(u.totalTokens > 0 ? "7d \(fmt(u.totalTokens))\(cost.isEmpty ? "" : " \(cost)")" : "7d \(u.turns)轮")
         }
-        return parts.joined(separator: "  ·  ")
+        return parts.joined(separator: " · ")
     }
 
     private func fmt(_ n: Int) -> String {
@@ -1363,7 +1927,7 @@ struct SettingsView: View {
                 Text("设置")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer()
-                Text("v0.3.1")
+                Text("v\(appVersionString)")
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundColor(.secondary)
             }
@@ -1385,11 +1949,14 @@ struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let pending = store.pendingDelete {
+                        DeleteConfirmCard(store: store, target: pending)
+                    }
                     if store.editingAlias != nil {
-                        editCard
+                        ProfileEditCard(store: store)
                     }
                     if store.accountSheetMode != .none {
-                        formCard
+                        AccountFormCard(store: store)
                     }
                     if store.settingsTab == 0 {
                         generalTab
@@ -1423,10 +1990,37 @@ struct SettingsView: View {
                     get: { store.appConfig?.notifications ?? true },
                     set: { store.setNotifications($0) }
                 )) {
-                    Text("切换时发送系统通知").font(.system(size: 11))
+                    Text("切换与预警时发送系统通知").font(.system(size: 11))
                 }
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
+
+                Toggle(isOn: Binding(
+                    get: { store.appConfig?.quotaAlertsEnabled ?? true },
+                    set: { store.setQuotaAlertsEnabled($0) }
+                )) {
+                    Text("低额度预警 & 恢复提醒").font(.system(size: 11))
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+
+                HStack {
+                    Text("预警阈值")
+                        .font(.system(size: 11))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { store.appConfig?.lowQuotaAlertPercent ?? 15 },
+                        set: { store.setLowQuotaAlertPercent($0) }
+                    )) {
+                        Text("剩余 ≤10%").tag(10)
+                        Text("剩余 ≤15%").tag(15)
+                        Text("剩余 ≤20%").tag(20)
+                        Text("剩余 ≤30%").tag(30)
+                    }
+                    .labelsHidden()
+                    .frame(width: 115)
+                    .controlSize(.small)
+                }
 
                 HStack {
                     Text("自动刷新间隔")
@@ -1442,7 +2036,7 @@ struct SettingsView: View {
                         Text("5 分钟").tag(300)
                     }
                     .labelsHidden()
-                    .frame(width: 110)
+                    .frame(width: 115)
                     .controlSize(.small)
                 }
 
@@ -1461,24 +2055,128 @@ struct SettingsView: View {
             .background(Color.primary.opacity(0.04))
             .cornerRadius(8)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("面板显示 Agent")
+            VStack(alignment: .leading, spacing: 8) {
+                Text("全局快捷键")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(.secondary)
-                if store.installedAgents.isEmpty {
+
+                HStack {
+                    Text("唤起/隐藏面板")
+                        .font(.system(size: 11))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { store.appConfig?.hotkeys?.togglePanel ?? "ctrl+opt+s" },
+                        set: { store.setHotkeyToggle($0) }
+                    )) {
+                        Text("⌃⌥S").tag("ctrl+opt+s")
+                        Text("⌘⇧S").tag("cmd+shift+s")
+                        Text("⌃⌥Space").tag("ctrl+opt+space")
+                        Text("关闭").tag("")
+                    }
+                    .labelsHidden()
+                    .frame(width: 115)
+                    .controlSize(.small)
+                }
+
+                HStack {
+                    Text("切 AGY 下一号")
+                        .font(.system(size: 11))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { store.appConfig?.hotkeys?.switchAntigravity ?? "ctrl+opt+a" },
+                        set: { store.setHotkeySwitch($0) }
+                    )) {
+                        Text("⌃⌥A").tag("ctrl+opt+a")
+                        Text("⌘⇧A").tag("cmd+shift+a")
+                        Text("关闭").tag("")
+                    }
+                    .labelsHidden()
+                    .frame(width: 115)
+                    .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04))
+            .cornerRadius(8)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("集成扩展")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary)
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Claude Code 官方配额 Hook")
+                            .font(.system(size: 11))
+                        Text("写入 ~/.claude/settings.json，读取精确 5h/7d")
+                            .font(.system(size: 9.5))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { store.claudeHookEnabled },
+                        set: { store.setClaudeHookEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(store.claudeHookBusy)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04))
+            .cornerRadius(8)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("面板显示与排序")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary)
+                let ordered = store.orderedInstalledAgents
+                if ordered.isEmpty {
                     Text("未检测到已安装的 Agent")
                         .font(.system(size: 10.5))
                         .foregroundColor(.secondary)
                 } else {
-                    ForEach(store.installedAgents) { agent in
-                        Toggle(isOn: Binding(
-                            get: { !(store.appConfig?.hiddenAgentIds ?? []).contains(agent.id) },
-                            set: { store.setAgentHidden(agent.id, hidden: !$0) }
-                        )) {
-                            Text(agent.name).font(.system(size: 11))
+                    ForEach(Array(ordered.enumerated()), id: \.element.id) { idx, agent in
+                        HStack(spacing: 6) {
+                            Toggle(isOn: Binding(
+                                get: { !(store.appConfig?.hiddenAgentIds ?? []).contains(agent.id) },
+                                set: { store.setAgentHidden(agent.id, hidden: !$0) }
+                            )) {
+                                Text(agent.name).font(.system(size: 11))
+                            }
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            Spacer()
+                            Button {
+                                store.moveAgent(agent.id, direction: Int.min)
+                            } label: {
+                                Image(systemName: "arrow.up.to.line")
+                                    .font(.system(size: 9.5))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(idx == 0)
+                            .help("置顶")
+                            Button {
+                                store.moveAgent(agent.id, direction: -1)
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 9.5))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(idx == 0)
+                            .help("上移")
+                            Button {
+                                store.moveAgent(agent.id, direction: 1)
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.system(size: 9.5))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(idx == ordered.count - 1)
+                            .help("下移")
                         }
-                        .toggleStyle(.checkbox)
-                        .controlSize(.small)
                     }
                 }
             }
@@ -1487,7 +2185,7 @@ struct SettingsView: View {
             .background(Color.primary.opacity(0.04))
             .cornerRadius(8)
 
-            Text("提示：凭证快照保存在 macOS Keychain；隐藏的 Agent 仅在主面板不显示，仍会参与扫描。")
+            Text("提示：凭证快照保存在 macOS Keychain；全局快捷键使用 Carbon 注册，无需辅助功能权限。")
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1496,7 +2194,7 @@ struct SettingsView: View {
 
     private var accountsTab: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if store.installedAgents.isEmpty {
+            if store.orderedInstalledAgents.isEmpty {
                 Text("未检测到已安装的 Agent")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
@@ -1505,7 +2203,7 @@ struct SettingsView: View {
                     .background(Color.primary.opacity(0.04))
                     .cornerRadius(8)
             } else {
-                ForEach(store.installedAgents) { agent in
+                ForEach(store.orderedInstalledAgents) { agent in
                     accountManagementCard(agent)
                 }
             }
@@ -1522,6 +2220,15 @@ struct SettingsView: View {
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundColor(.secondary)
                 Spacer()
+                if let prev = agent.previousAlias, !prev.isEmpty {
+                    Button("回滚") {
+                        store.rollback(agentId: agent.id)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 9.5))
+                    .foregroundColor(.secondary)
+                    .disabled(store.isSwitching)
+                }
                 if profiles.count >= 2 {
                     Button("切换下一号") {
                         store.toggleNext(agentId: agent.id)
@@ -1582,7 +2289,7 @@ struct SettingsView: View {
                         }
                         .controlSize(.mini)
                         Button("删除") {
-                            store.removeAccount(agentId: agent.id, alias: profile.alias)
+                            store.requestDeleteAccount(agentId: agent.id, alias: profile.alias)
                         }
                         .controlSize(.mini)
                     }
@@ -1614,155 +2321,6 @@ struct SettingsView: View {
         )
         .cornerRadius(8)
     }
-
-    private var editCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("编辑账号 \(store.editingAlias ?? "")（\(store.editingAgentId ?? "")）")
-                    .font(.system(size: 11.5, weight: .semibold))
-                Spacer()
-                Button {
-                    store.cancelEdit()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                }
-                .buttonStyle(.borderless)
-            }
-            TextField("邮箱备注", text: $store.editEmail)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-            TextField("计划 / 备注", text: $store.editNote)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-            HStack {
-                Spacer()
-                Button("取消") { store.cancelEdit() }
-                    .controlSize(.small)
-                Button("保存修改") { store.saveEdit() }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.isSwitching)
-            }
-        }
-        .padding(10)
-        .background(Color.accentColor.opacity(0.06))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.accentColor.opacity(0.25), lineWidth: 1)
-        )
-        .cornerRadius(8)
-    }
-
-    private var formCard: some View {
-        let agentId = store.accountFormAgentId
-        let agent = store.agentName(agentId)
-        let isAddMode = store.accountSheetMode == .addNew
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("\(agent) · \(isAddMode ? "登录新账号" : "保存当前登录")")
-                    .font(.system(size: 11.5, weight: .semibold))
-                Spacer()
-                Button {
-                    store.closeAccountForm()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                }
-                .buttonStyle(.borderless)
-            }
-
-            if isAddMode {
-                Text("自动登录仅支持部分 Agent；其他 Agent 请先在客户端登录新账号，再点「我已手动登录，保存当前」。")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            TextField("别名（仅英文字母/数字）", text: $store.newAlias)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .disabled(store.isAddingAccount)
-            TextField("邮箱备注（可选）", text: $store.newEmail)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .disabled(store.isAddingAccount)
-            TextField("计划备注（可选）", text: $store.newNote)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .disabled(store.isAddingAccount)
-
-            if store.isAddingAccount {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("等待新账号登录完成...")
-                        .font(.system(size: 10.5))
-                        .foregroundColor(.accentColor)
-                    Spacer()
-                    Button("取消") { store.cancelAddAccount() }
-                        .controlSize(.mini)
-                }
-            } else if isAddMode {
-                VStack(spacing: 6) {
-                    Button {
-                        store.addAccountViaLogin(
-                            agentId: agentId,
-                            alias: store.newAlias,
-                            email: store.newEmail,
-                            note: store.newNote
-                        )
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "safari")
-                            Text("打开终端执行登录命令")
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(store.newAlias.trimmingCharacters(in: .whitespaces).isEmpty)
-
-                    Button("我已手动登录，保存当前") {
-                        store.saveCurrentAccount(
-                            agentId: agentId,
-                            alias: store.newAlias,
-                            email: store.newEmail,
-                            note: store.newNote
-                        )
-                    }
-                    .controlSize(.small)
-                    .disabled(store.newAlias.trimmingCharacters(in: .whitespaces).isEmpty || store.isSwitching)
-                }
-            } else {
-                HStack {
-                    Spacer()
-                    Button("取消") { store.closeAccountForm() }
-                        .controlSize(.small)
-                    Button("保存当前账号") {
-                        store.saveCurrentAccount(
-                            agentId: agentId,
-                            alias: store.newAlias,
-                            email: store.newEmail,
-                            note: store.newNote
-                        )
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.newAlias.trimmingCharacters(in: .whitespaces).isEmpty || store.isSwitching)
-                }
-            }
-        }
-        .padding(10)
-        .background(Color.accentColor.opacity(0.06))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.accentColor.opacity(0.25), lineWidth: 1)
-        )
-        .cornerRadius(8)
-    }
 }
 
 // MARK: - Floating Status Bar Panel
@@ -1778,6 +2336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var panel: FloatingMenuPanel!
     private let store = SagyStore()
+    private let hotKeyManager = GlobalHotKeyManager()
     private var outsideClickMonitor: Any?
     private var escKeyMonitor: Any?
 
@@ -1796,6 +2355,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 self?.applyStatusIcon(symbolName: symbolName, tooltip: tooltip)
             }
+        }
+        store.onHotkeysChanged = { [weak self] hotkeys in
+            self?.hotKeyManager.apply(
+                toggleSpec: hotkeys?.togglePanel,
+                switchSpec: hotkeys?.switchAntigravity
+            )
+        }
+        hotKeyManager.onTogglePanel = { [weak self] in
+            self?.togglePanel(nil)
+        }
+        hotKeyManager.onSwitchAntigravity = { [weak self] in
+            self?.store.toggleNext(agentId: "antigravity")
         }
         store.startAutoRefresh()
 
@@ -1823,7 +2394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupFloatingPanel() {
         let p = FloatingMenuPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 580),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 590),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -1835,7 +2406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
-        let vibrancy = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 420, height: 580))
+        let vibrancy = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 420, height: 590))
         vibrancy.material = .popover
         vibrancy.blendingMode = .behindWindow
         vibrancy.state = .active
@@ -1856,6 +2427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hotKeyManager.unregisterAll()
         DistributedNotificationCenter.default().removeObserver(self)
         if let monitor = outsideClickMonitor {
             NSEvent.removeMonitor(monitor)
@@ -1874,7 +2446,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem.button else { return }
         button.title = ""
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "sagy")?.withSymbolConfiguration(config) {
+        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "sagy")?.withSymbolConfiguration(config)
+            ?? NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "sagy")?.withSymbolConfiguration(config)
+        if let img {
             img.isTemplate = true
             button.image = img
         } else {
@@ -1887,7 +2461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func positionPanelUnderStatusButton(useMouseLocation: Bool) {
         let width: CGFloat = 420
-        let height: CGFloat = 580
+        let height: CGFloat = 590
 
         var anchorX: CGFloat?
         var targetScreen: NSScreen?
@@ -1923,6 +2497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showPanel(forceQuota: Bool = false, useMouseLocation: Bool = false) {
         store.refresh(forceQuota: forceQuota)
         store.loadConfig()
+        store.loadClaudeHookStatus()
         positionPanelUnderStatusButton(useMouseLocation: useMouseLocation)
         panel.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -1942,7 +2517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if panel.isVisible {
             hidePanel()
         } else {
-            showPanel(forceQuota: false, useMouseLocation: true)
+            showPanel(forceQuota: false, useMouseLocation: sender != nil)
         }
     }
 }

@@ -7,10 +7,13 @@ import { MacKeychainBackend, validateAlias } from "./adapters/keychain.ts";
 import { sendMacNotification } from "./adapters/notify.ts";
 import {
   createAccountAdapter,
+  getBuiltinAccountSpec,
   hasBuiltinAccountAdapter,
   resolveLoginCommand,
   type AgentAccountAdapter,
 } from "./agents/account-adapters.ts";
+import { disableClaudeHook, enableClaudeHook, getClaudeHookStatus } from "./agents/claude-hook.ts";
+import { evaluateQuotaAlerts } from "./agents/quota-alerts.ts";
 import { buildMacSearchPathDirs, createDefaultScanEnv, scanAllAgents } from "./agents/scanner.ts";
 import {
   createDefaultConfig,
@@ -88,10 +91,13 @@ function printHelp(): void {
   sagy edit <别名> [选项]        编辑账号邮箱/备注（不修改凭证）
   sagy usage [--all] [--json]    扫描本机所有 AI Agent 软件并统计用量与重置倒计时
   sagy agents [--all] [--json]   usage 的别名
+  sagy hook claude <cmd>         管理 Claude Code statusLine 钩子（status / enable / disable）
   sagy remove <别名>             删除已保存的账号快照
   sagy rollback                  回滚到上一次切换前的凭证状态
   sagy config get [--json]       查看配置
-  sagy config set <key> <value>  修改配置（notifications / refresh-interval / hidden-agents）
+  sagy config set <key> <value>  修改配置（notifications / refresh-interval / hidden-agents /
+                                 agent-order / collapsed-agents / quota-alerts / low-quota-alert /
+                                 hotkey-toggle / hotkey-switch）
   sagy init                      生成默认配置文件 (~/.config/sagy/config.json)
   sagy doctor                    检查环境、适配器与各 Agent 账号状态
 
@@ -390,12 +396,16 @@ async function run(): Promise<void> {
       const store = switcher.loadStore();
       const state = getAgentProfiles(store, agentId);
       const active = switcher.detectActiveAlias();
-      const desktopRunning = runtime.desktop.isRunning();
+      const desktopRunning =
+        agentId === "antigravity" ? runtime.desktop.isRunning() : false;
+      const adapterSpec = getBuiltinAccountSpec(agentId);
       const payload = {
         agentId,
+        displayName: adapterSpec?.displayName ?? agentId,
         activeAlias: active,
         previousAlias: state.previousAlias,
-        desktopAppName: runtime.config.desktop.appName,
+        desktopAppName:
+          agentId === "antigravity" ? runtime.config.desktop.appName : adapterSpec?.app?.appName ?? "",
         desktopRunning,
         profiles: state.profiles,
       };
@@ -403,9 +413,13 @@ async function run(): Promise<void> {
         console.log(JSON.stringify(payload, null, 2));
         return;
       }
-      console.log(
-        `Antigravity Desktop (${runtime.config.desktop.appName}): ${desktopRunning ? "运行中" : "未运行"}`,
-      );
+      if (agentId === "antigravity") {
+        console.log(
+          `Antigravity Desktop (${runtime.config.desktop.appName}): ${desktopRunning ? "运行中" : "未运行"}`,
+        );
+      } else {
+        console.log(`Agent: ${adapterSpec?.displayName ?? agentId} (${agentId})`);
+      }
       if (state.profiles.length === 0) {
         console.log(`尚未保存任何账号。请先运行: sagy save <别名> --agent ${agentId}`);
         return;
@@ -429,11 +443,53 @@ async function run(): Promise<void> {
         forceRefreshQuota: Boolean(flags.refresh),
       });
       const dashboard = scanAllAgents(scanEnv);
+      if (flags["notify-alerts"] && runtime.config.quotaAlertsEnabled !== false) {
+        const evalRes = evaluateQuotaAlerts(dashboard.agents, runtime.config, runtime.sagyDir, {
+          persist: true,
+          nowMs: scanEnv.nowMs,
+        });
+        dashboard.hasLowQuota = evalRes.hasLowQuota;
+        dashboard.alerts = evalRes.alerts;
+        if (runtime.config.notifications) {
+          for (const alert of evalRes.newAlerts) {
+            sendMacNotification(alert.title, alert.message);
+          }
+        }
+      }
       if (asJson) {
         console.log(JSON.stringify(dashboard, null, 2));
         return;
       }
       console.log(renderUsageDashboard(dashboard, Boolean(flags.all)));
+      return;
+    }
+
+    case "hook": {
+      const target = positionals[0];
+      const action = positionals[1] ?? "status";
+      if (target !== "claude") {
+        throw new Error(`未知 hook 目标 "${target ?? ""}"，目前支持: claude`);
+      }
+      let result;
+      if (action === "status") {
+        result = getClaudeHookStatus(runtime.sagyDir);
+      } else if (action === "enable") {
+        result = enableClaudeHook(runtime.sagyDir);
+      } else if (action === "disable") {
+        result = disableClaudeHook(runtime.sagyDir);
+      } else {
+        throw new Error(`未知 hook 操作 "${action}"，支持: status, enable, disable`);
+      }
+      if (asJson) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.log(
+          `Claude Code statusLine Hook: ${result.enabled ? "已启用" : "未启用"} (${result.settingsPath})`,
+        );
+        if (result.currentCommand) {
+          console.log(`  命令: ${result.currentCommand}`);
+        }
+      }
       return;
     }
 
@@ -510,9 +566,55 @@ async function run(): Promise<void> {
             }
             break;
           }
+          case "agent-order": {
+            if (value === undefined || value === "" || value.toLowerCase() === "none") {
+              runtime.config.agentOrder = [];
+            } else {
+              runtime.config.agentOrder = value
+                .split(",")
+                .map((item) => item.trim())
+                .filter(Boolean);
+            }
+            break;
+          }
+          case "collapsed-agents": {
+            if (value === undefined || value === "" || value.toLowerCase() === "none") {
+              runtime.config.collapsedAgentIds = [];
+            } else {
+              runtime.config.collapsedAgentIds = value
+                .split(",")
+                .map((item) => item.trim())
+                .filter(Boolean);
+            }
+            break;
+          }
+          case "quota-alerts":
+            runtime.config.quotaAlertsEnabled = parseBoolean(value);
+            break;
+          case "low-quota-alert": {
+            const n = Number(value);
+            if (!Number.isFinite(n) || n < 5 || n > 80) {
+              throw new Error("low-quota-alert 需为 5~80 之间的整数百分比。");
+            }
+            runtime.config.lowQuotaAlertPercent = Math.round(n);
+            break;
+          }
+          case "hotkey-toggle":
+            runtime.config.hotkeys = {
+              ...runtime.config.hotkeys,
+              togglePanel: !value || value.toLowerCase() === "none" ? "" : value.trim().toLowerCase(),
+            };
+            break;
+          case "hotkey-switch":
+            runtime.config.hotkeys = {
+              ...runtime.config.hotkeys,
+              switchAntigravity:
+                !value || value.toLowerCase() === "none" ? "" : value.trim().toLowerCase(),
+            };
+            break;
           default:
             throw new Error(
-              `未知配置项 "${key}"。支持: notifications, refresh-interval, hidden-agents`,
+              `未知配置项 "${key}"。支持: notifications, refresh-interval, hidden-agents, agent-order, collapsed-agents, quota-alerts, low-quota-alert, hotkey-toggle, hotkey-switch`,
             );
         }
         saveConfig(runtime.config, runtime.sagyDir);
