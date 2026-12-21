@@ -8,7 +8,9 @@ import SwiftUI
 
 private enum SagyTheme {
     static let panelWidth: CGFloat = 432
-    static let panelHeight: CGFloat = 620
+    static let panelMinHeight: CGFloat = 180
+    static let panelDefaultHeight: CGFloat = 460
+    static let panelMaxHeight: CGFloat = 680
     static let panelRadius: CGFloat = 14
     static let cardRadius: CGFloat = 11
     static let subCardRadius: CGFloat = 8
@@ -63,7 +65,7 @@ private func acquireSingleInstanceLock() -> Bool {
 }
 
 private var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.1"
 }
 
 // MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
@@ -541,6 +543,39 @@ final class SagyStore: ObservableObject {
 
     var onStatusBarUpdate: ((String, String) -> Void)?
     var onHotkeysChanged: ((HotkeyConfig?) -> Void)?
+    var onDesiredHeightChanged: ((CGFloat) -> Void)?
+
+    private var measuredHeaderHeight: CGFloat = 54
+    private var measuredBannerHeight: CGFloat = 0
+    private var measuredMainBodyHeight: CGFloat = 320
+    private var measuredSettingsChromeHeight: CGFloat = 76
+    private var measuredSettingsBodyHeight: CGFloat = 460
+    private var measuredFooterHeight: CGFloat = 36
+
+    func updateHeightMetric(
+        header: CGFloat? = nil,
+        banner: CGFloat? = nil,
+        mainBody: CGFloat? = nil,
+        settingsChrome: CGFloat? = nil,
+        settingsBody: CGFloat? = nil,
+        footer: CGFloat? = nil
+    ) {
+        if let header, header > 0 { measuredHeaderHeight = header }
+        if let banner { measuredBannerHeight = max(0, banner) }
+        if let mainBody, mainBody > 0 { measuredMainBodyHeight = mainBody }
+        if let settingsChrome, settingsChrome > 0 { measuredSettingsChromeHeight = settingsChrome }
+        if let settingsBody, settingsBody > 0 { measuredSettingsBodyHeight = settingsBody }
+        if let footer, footer > 0 { measuredFooterHeight = footer }
+        emitDesiredPanelHeight()
+    }
+
+    func emitDesiredPanelHeight() {
+        let body = showingSettings
+            ? (measuredSettingsChromeHeight + measuredSettingsBodyHeight)
+            : measuredMainBodyHeight
+        let total = measuredHeaderHeight + measuredBannerHeight + body + measuredFooterHeight + 2
+        onDesiredHeightChanged?(total)
+    }
 
     private var timer: Timer?
     private var addPollTimer: Timer?
@@ -1428,6 +1463,27 @@ struct DeleteConfirmCard: View {
     }
 }
 
+private struct HeightMeasureKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct HeightReader: View {
+    let onChange: (CGFloat) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            Color.clear
+                .preference(key: HeightMeasureKey.self, value: geo.size.height)
+        }
+        .onPreferenceChange(HeightMeasureKey.self) { height in
+            onChange(height)
+        }
+    }
+}
+
 // MARK: - SwiftUI Popover View
 
 struct PopoverRootView: View {
@@ -1436,6 +1492,7 @@ struct PopoverRootView: View {
     var body: some View {
         VStack(spacing: 0) {
             headerBar
+                .background(HeightReader { store.updateHeightMetric(header: $0) })
             Divider().opacity(0.6)
 
             Group {
@@ -1458,11 +1515,12 @@ struct PopoverRootView: View {
                         .transition(.opacity)
                 }
             }
+            .background(HeightReader { store.updateHeightMetric(banner: $0) })
             .animation(SagyTheme.spring, value: store.errorMessage)
             .animation(SagyTheme.spring, value: store.successToast)
             .animation(SagyTheme.spring, value: store.showingSettings)
 
-            ZStack {
+            ZStack(alignment: .top) {
                 if store.showingSettings {
                     SettingsView(store: store)
                         .transition(.opacity)
@@ -1485,6 +1543,7 @@ struct PopoverRootView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
+                        .background(HeightReader { store.updateHeightMetric(mainBody: $0) })
                         .animation(SagyTheme.spring, value: store.pendingDelete)
                         .animation(SagyTheme.spring, value: store.editingAlias)
                         .animation(SagyTheme.spring, value: store.accountSheetMode)
@@ -1496,11 +1555,16 @@ struct PopoverRootView: View {
             .frame(maxHeight: .infinity)
             .clipped()
             .animation(SagyTheme.navSpring, value: store.showingSettings)
+            .onChange(of: store.showingSettings) { _ in
+                store.emitDesiredPanelHeight()
+            }
 
             Divider().opacity(0.6)
             footerBar
+                .background(HeightReader { store.updateHeightMetric(footer: $0) })
         }
-        .frame(width: SagyTheme.panelWidth, height: SagyTheme.panelHeight)
+        .frame(width: SagyTheme.panelWidth)
+        .frame(maxHeight: .infinity)
     }
 
     private var headerIcon: some View {
@@ -2227,48 +2291,51 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(SagyTheme.navSpring) {
-                        store.showingSettings = false
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(SagyTheme.navSpring) {
+                            store.showingSettings = false
+                        }
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("返回")
+                                .font(.system(size: 12.5))
+                        }
+                        .foregroundColor(.secondary)
                     }
-                } label: {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("返回")
-                            .font(.system(size: 12.5))
-                    }
-                    .foregroundColor(.secondary)
+                    .buttonStyle(.plain)
+                    Spacer()
+                    Text("设置")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer()
+                    Text("v\(appVersionString)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(.secondary)
                 }
-                .buttonStyle(.plain)
-                Spacer()
-                Text("设置")
-                    .font(.system(size: 13.5, weight: .semibold))
-                Spacer()
-                Text("v\(appVersionString)")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundColor(.secondary)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
 
-            Picker("", selection: Binding(
-                get: { store.settingsTab },
-                set: { next in
-                    withAnimation(SagyTheme.quickEase) {
-                        store.settingsTab = next
+                Picker("", selection: Binding(
+                    get: { store.settingsTab },
+                    set: { next in
+                        withAnimation(SagyTheme.quickEase) {
+                            store.settingsTab = next
+                        }
                     }
+                )) {
+                    Text("通用偏好").tag(0)
+                    Text("账号管理").tag(1)
                 }
-            )) {
-                Text("通用偏好").tag(0)
-                Text("账号管理").tag(1)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
 
-            Divider().opacity(0.6)
+                Divider().opacity(0.6)
+            }
+            .background(HeightReader { store.updateHeightMetric(settingsChrome: $0) })
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -2293,6 +2360,7 @@ struct SettingsView: View {
                     }
                 }
                 .padding(12)
+                .background(HeightReader { store.updateHeightMetric(settingsBody: $0) })
                 .animation(SagyTheme.spring, value: store.pendingDelete)
                 .animation(SagyTheme.spring, value: store.editingAlias)
                 .animation(SagyTheme.spring, value: store.accountSheetMode)
@@ -2654,6 +2722,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switchSpec: hotkeys?.switchAntigravity
             )
         }
+        store.onDesiredHeightChanged = { [weak self] desiredHeight in
+            DispatchQueue.main.async {
+                self?.resizePanel(to: desiredHeight)
+            }
+        }
         hotKeyManager.onTogglePanel = { [weak self] in
             self?.togglePanel(nil)
         }
@@ -2684,8 +2757,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    private var currentPanelHeight: CGFloat = SagyTheme.panelDefaultHeight
+
     private func setupFloatingPanel() {
-        let rect = NSRect(x: 0, y: 0, width: SagyTheme.panelWidth, height: SagyTheme.panelHeight)
+        let rect = NSRect(x: 0, y: 0, width: SagyTheme.panelWidth, height: currentPanelHeight)
         let p = FloatingMenuPanel(
             contentRect: rect,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -2738,8 +2813,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem.button else { return }
         button.title = ""
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "sagy")?.withSymbolConfiguration(config)
-            ?? NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "sagy")?.withSymbolConfiguration(config)
+        let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Agent Manager")?.withSymbolConfiguration(config)
+            ?? NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "Agent Manager")?.withSymbolConfiguration(config)
         if let img {
             img.isTemplate = true
             button.image = img
@@ -2751,9 +2826,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var lastClickPoint: NSPoint?
 
+    private func clampedPanelHeight(_ desired: CGFloat, on screen: NSScreen?) -> CGFloat {
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let screenCap = max(SagyTheme.panelMinHeight, visibleFrame.height - 28)
+        let maxHeight = min(SagyTheme.panelMaxHeight, screenCap)
+        return round(min(maxHeight, max(SagyTheme.panelMinHeight, desired)))
+    }
+
+    private func resizePanel(to desired: CGFloat) {
+        guard let panel else { return }
+        let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let targetHeight = clampedPanelHeight(desired, on: screen)
+        guard abs(targetHeight - currentPanelHeight) > 0.5 else { return }
+        currentPanelHeight = targetHeight
+
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var frame = panel.frame
+        let topY = panel.isVisible ? frame.maxY : (visibleFrame.maxY - 6)
+        frame.size.width = SagyTheme.panelWidth
+        frame.size.height = targetHeight
+        frame.origin.y = round(topY - targetHeight)
+
+        if panel.isVisible {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().setFrame(frame, display: true)
+            }
+        } else {
+            panel.setFrame(frame, display: false)
+        }
+    }
+
     private func positionPanelUnderStatusButton(useMouseLocation: Bool) {
         let width = SagyTheme.panelWidth
-        let height = SagyTheme.panelHeight
 
         var anchorX: CGFloat?
         var targetScreen: NSScreen?
@@ -2777,6 +2883,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let screen = targetScreen ?? NSScreen.main ?? NSScreen.screens.first
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let height = clampedPanelHeight(currentPanelHeight, on: screen)
+        currentPanelHeight = height
         let resolvedAnchorX = anchorX ?? (visibleFrame.maxX - width / 2.0 - 12)
 
         var x = resolvedAnchorX - width / 2.0
