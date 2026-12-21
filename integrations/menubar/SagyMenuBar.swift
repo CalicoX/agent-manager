@@ -21,6 +21,11 @@ private enum SagyTheme {
     static let surface = Color.primary.opacity(0.048)
     static let subSurface = Color.primary.opacity(0.038)
 
+    static let spring = Animation.spring(response: 0.28, dampingFraction: 0.84)
+    static let navSpring = Animation.spring(response: 0.30, dampingFraction: 0.86)
+    static let meterSpring = Animation.spring(response: 0.45, dampingFraction: 0.84)
+    static let quickEase = Animation.easeInOut(duration: 0.20)
+
     static func colorForRemaining(_ rem: Double) -> Color {
         if rem <= 15 { return danger }
         if rem <= 40 { return warn }
@@ -58,7 +63,7 @@ private func acquireSingleInstanceLock() -> Bool {
 }
 
 private var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.4"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.5"
 }
 
 // MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
@@ -611,12 +616,16 @@ final class SagyStore: ObservableObject {
             self.isLoading = false
             if code == 0, let data = stdout.data(using: .utf8),
                let parsed = try? JSONDecoder().decode(UsageDashboard.self, from: data) {
-                self.dashboard = parsed
-                self.errorMessage = nil
+                withAnimation(SagyTheme.quickEase) {
+                    self.dashboard = parsed
+                    self.errorMessage = nil
+                }
                 self.updateMenuBarTitle()
             } else {
                 let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.errorMessage = err.isEmpty ? "无法读取 sagy 数据（exit \(code)）" : err
+                withAnimation(SagyTheme.spring) {
+                    self.errorMessage = err.isEmpty ? "无法读取 sagy 数据（exit \(code)）" : err
+                }
             }
         }
 
@@ -741,7 +750,9 @@ final class SagyStore: ObservableObject {
         var ids = Set(appConfig?.hiddenAgentIds ?? [])
         if hidden { ids.insert(agentId) } else { ids.remove(agentId) }
         let list = Array(ids)
-        appConfig = copyConfig(hiddenAgentIds: list)
+        withAnimation(SagyTheme.spring) {
+            appConfig = copyConfig(hiddenAgentIds: list)
+        }
         updateConfig("hidden-agents", list.isEmpty ? "none" : list.joined(separator: ","))
     }
 
@@ -749,7 +760,9 @@ final class SagyStore: ObservableObject {
         var ids = Set(appConfig?.collapsedAgentIds ?? [])
         if ids.contains(agentId) { ids.remove(agentId) } else { ids.insert(agentId) }
         let list = Array(ids)
-        appConfig = copyConfig(collapsedAgentIds: list)
+        withAnimation(SagyTheme.spring) {
+            appConfig = copyConfig(collapsedAgentIds: list)
+        }
         updateConfig("collapsed-agents", list.isEmpty ? "none" : list.joined(separator: ","))
     }
 
@@ -760,7 +773,9 @@ final class SagyStore: ObservableObject {
         guard target >= 0, target < order.count, target != idx else { return }
         let item = order.remove(at: idx)
         order.insert(item, at: target)
-        appConfig = copyConfig(agentOrder: order)
+        withAnimation(SagyTheme.spring) {
+            appConfig = copyConfig(agentOrder: order)
+        }
         updateConfig("agent-order", order.joined(separator: ","))
     }
 
@@ -830,40 +845,46 @@ final class SagyStore: ObservableObject {
 
     func openSaveCurrentSheet(agentId: String) {
         let profiles = agentReport(agentId)?.profiles ?? []
-        accountFormAgentId = agentId
-        newAlias = profiles.isEmpty ? "personal" : ""
-        newEmail = ""
-        newNote = ""
-        errorMessage = nil
-        editingAlias = nil
-        pendingDelete = nil
-        accountSheetMode = .saveCurrent
+        withAnimation(SagyTheme.spring) {
+            accountFormAgentId = agentId
+            newAlias = profiles.isEmpty ? "personal" : ""
+            newEmail = ""
+            newNote = ""
+            errorMessage = nil
+            editingAlias = nil
+            pendingDelete = nil
+            accountSheetMode = .saveCurrent
+        }
     }
 
     func openAddNewSheet(agentId: String) {
         let profiles = agentReport(agentId)?.profiles ?? []
         let existing = Set(profiles.map { $0.alias })
-        if !existing.contains("work") {
-            newAlias = "work"
-        } else if !existing.contains("personal") {
-            newAlias = "personal"
-        } else {
-            newAlias = "account\(profiles.count + 1)"
+        withAnimation(SagyTheme.spring) {
+            if !existing.contains("work") {
+                newAlias = "work"
+            } else if !existing.contains("personal") {
+                newAlias = "personal"
+            } else {
+                newAlias = "account\(profiles.count + 1)"
+            }
+            accountFormAgentId = agentId
+            newEmail = ""
+            newNote = ""
+            errorMessage = nil
+            editingAlias = nil
+            pendingDelete = nil
+            accountSheetMode = .addNew
         }
-        accountFormAgentId = agentId
-        newEmail = ""
-        newNote = ""
-        errorMessage = nil
-        editingAlias = nil
-        pendingDelete = nil
-        accountSheetMode = .addNew
     }
 
     func closeAccountForm() {
         if isAddingAccount {
             cancelAddAccount()
         }
-        accountSheetMode = .none
+        withAnimation(SagyTheme.spring) {
+            accountSheetMode = .none
+        }
     }
 
     func saveCurrentAccount(agentId: String, alias: String, email: String, note: String) {
@@ -986,18 +1007,24 @@ final class SagyStore: ObservableObject {
     }
 
     func requestDeleteAccount(agentId: String, alias: String) {
-        accountSheetMode = .none
-        editingAlias = nil
-        pendingDelete = PendingDelete(agentId: agentId, alias: alias)
+        withAnimation(SagyTheme.spring) {
+            accountSheetMode = .none
+            editingAlias = nil
+            pendingDelete = PendingDelete(agentId: agentId, alias: alias)
+        }
     }
 
     func cancelDeleteAccount() {
-        pendingDelete = nil
+        withAnimation(SagyTheme.spring) {
+            pendingDelete = nil
+        }
     }
 
     func confirmDeleteAccount() {
         guard let target = pendingDelete else { return }
-        pendingDelete = nil
+        withAnimation(SagyTheme.spring) {
+            pendingDelete = nil
+        }
         removeAccount(agentId: target.agentId, alias: target.alias)
     }
 
@@ -1018,19 +1045,23 @@ final class SagyStore: ObservableObject {
     }
 
     func beginEdit(agentId: String, profile: AgentAccountQuota) {
-        editingAgentId = agentId
-        editingAlias = profile.alias
-        editEmail = profile.email ?? ""
-        editNote = profile.note ?? ""
-        accountSheetMode = .none
-        pendingDelete = nil
+        withAnimation(SagyTheme.spring) {
+            editingAgentId = agentId
+            editingAlias = profile.alias
+            editEmail = profile.email ?? ""
+            editNote = profile.note ?? ""
+            accountSheetMode = .none
+            pendingDelete = nil
+        }
     }
 
     func cancelEdit() {
-        editingAgentId = nil
-        editingAlias = nil
-        editEmail = ""
-        editNote = ""
+        withAnimation(SagyTheme.spring) {
+            editingAgentId = nil
+            editingAlias = nil
+            editEmail = ""
+            editNote = ""
+        }
     }
 
     func saveEdit() {
@@ -1097,10 +1128,14 @@ final class SagyStore: ObservableObject {
     }
 
     private func flashToast(_ msg: String) {
-        successToast = msg
+        withAnimation(SagyTheme.spring) {
+            successToast = msg
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             if self?.successToast == msg {
-                self?.successToast = nil
+                withAnimation(SagyTheme.spring) {
+                    self?.successToast = nil
+                }
             }
         }
     }
@@ -1123,6 +1158,7 @@ struct IconActionButton: View {
                 .frame(width: 28, height: 28)
                 .background(isActive ? SagyTheme.accentBlue.opacity(0.14) : Color.primary.opacity(0.045))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .animation(SagyTheme.quickEase, value: isActive)
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
@@ -1389,39 +1425,70 @@ struct PopoverRootView: View {
             headerBar
             Divider().opacity(0.6)
 
-            if let err = store.errorMessage {
-                bannerView(text: err, color: SagyTheme.danger, icon: "exclamationmark.triangle.fill") {
-                    store.errorMessage = nil
-                }
-            } else if let toast = store.successToast {
-                bannerView(text: toast, color: SagyTheme.ok, icon: "checkmark.circle.fill") {
-                    store.successToast = nil
-                }
-            } else if !store.showingSettings, let alert = store.lowQuotaAlerts.first {
-                lowQuotaBanner(alert)
-            }
-
-            if store.showingSettings {
-                SettingsView(store: store)
-            } else {
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let pending = store.pendingDelete {
-                            DeleteConfirmCard(store: store, target: pending)
+            Group {
+                if let err = store.errorMessage {
+                    bannerView(text: err, color: SagyTheme.danger, icon: "exclamationmark.triangle.fill") {
+                        withAnimation(SagyTheme.spring) {
+                            store.errorMessage = nil
                         }
-                        if store.editingAlias != nil {
-                            ProfileEditCard(store: store)
-                        }
-                        if store.accountSheetMode != .none {
-                            AccountFormCard(store: store)
-                        }
-                        agentsSection
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                } else if let toast = store.successToast {
+                    bannerView(text: toast, color: SagyTheme.ok, icon: "checkmark.circle.fill") {
+                        withAnimation(SagyTheme.spring) {
+                            store.successToast = nil
+                        }
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                } else if !store.showingSettings, let alert = store.lowQuotaAlerts.first {
+                    lowQuotaBanner(alert)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                .frame(maxHeight: .infinity)
             }
+            .animation(SagyTheme.spring, value: store.errorMessage)
+            .animation(SagyTheme.spring, value: store.successToast)
+            .animation(SagyTheme.spring, value: store.showingSettings)
+
+            ZStack {
+                if store.showingSettings {
+                    SettingsView(store: store)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .trailing).combined(with: .opacity),
+                            removal: .move(edge: .trailing).combined(with: .opacity)
+                        ))
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if let pending = store.pendingDelete {
+                                DeleteConfirmCard(store: store, target: pending)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                            }
+                            if store.editingAlias != nil {
+                                ProfileEditCard(store: store)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                            }
+                            if store.accountSheetMode != .none {
+                                AccountFormCard(store: store)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                            }
+                            agentsSection
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .animation(SagyTheme.spring, value: store.pendingDelete)
+                        .animation(SagyTheme.spring, value: store.editingAlias)
+                        .animation(SagyTheme.spring, value: store.accountSheetMode)
+                    }
+                    .frame(maxHeight: .infinity)
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .leading).combined(with: .opacity),
+                        removal: .move(edge: .leading).combined(with: .opacity)
+                    ))
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .clipped()
+            .animation(SagyTheme.navSpring, value: store.showingSettings)
 
             Divider().opacity(0.6)
             footerBar
@@ -1481,7 +1548,9 @@ struct PopoverRootView: View {
                     helpText: "设置",
                     isActive: store.showingSettings
                 ) {
-                    store.showingSettings.toggle()
+                    withAnimation(SagyTheme.navSpring) {
+                        store.showingSettings.toggle()
+                    }
                     if store.showingSettings {
                         store.loadClaudeHookStatus()
                     }
@@ -1667,6 +1736,8 @@ struct QuotaCellView: View {
                         Capsule()
                             .fill(dimmed ? tint.opacity(0.55) : tint)
                             .frame(width: rem <= 0 ? 0 : max(4, geo.size.width * CGFloat(rem / 100.0)))
+                            .animation(SagyTheme.meterSpring, value: rem)
+                            .animation(SagyTheme.quickEase, value: dimmed)
                     }
                 }
                 .frame(height: 4.5)
@@ -1802,6 +1873,7 @@ struct MiniTrendChart: View {
                                             : SagyTheme.accentBlue.opacity(0.45)
                                 )
                                 .frame(width: 9, height: height)
+                                .animation(SagyTheme.meterSpring, value: height)
                         }
                         Text(String(pt.date.suffix(2)))
                             .font(.system(size: 9.5, design: .monospaced))
@@ -1844,41 +1916,45 @@ struct AgentRowCard: View {
             cardHeader
 
             if agent.installed && !isCollapsed {
-                if !profileList.isEmpty {
-                    VStack(spacing: 6) {
-                        ForEach(profileList) { profile in
-                            accountBlock(profile)
+                VStack(alignment: .leading, spacing: 8) {
+                    if !profileList.isEmpty {
+                        VStack(spacing: 6) {
+                            ForEach(profileList) { profile in
+                                accountBlock(profile)
+                            }
+                        }
+                    } else {
+                        if !agent.windows.isEmpty {
+                            windowsGrid(agent.windows, dimmed: false)
                         }
                     }
-                } else {
-                    if !agent.windows.isEmpty {
-                        windowsGrid(agent.windows, dimmed: false)
+
+                    UsageKpiStrip(usage: agent.usage)
+
+                    if let trend = agent.dailyTrend, !trend.isEmpty {
+                        MiniTrendChart(points: trend)
+                    }
+
+                    if profileList.isEmpty {
+                        unconfiguredBar
+                    }
+
+                    if !agent.notes.isEmpty {
+                        ForEach(agent.notes, id: \.self) { note in
+                            Text(note)
+                                .font(.system(size: 9))
+                                .foregroundColor(.secondary.opacity(0.8))
+                                .lineLimit(2)
+                        }
                     }
                 }
-
-                UsageKpiStrip(usage: agent.usage)
-
-                if let trend = agent.dailyTrend, !trend.isEmpty {
-                    MiniTrendChart(points: trend)
-                }
-
-                if profileList.isEmpty {
-                    unconfiguredBar
-                }
-
-                if !agent.notes.isEmpty {
-                    ForEach(agent.notes, id: \.self) { note in
-                        Text(note)
-                            .font(.system(size: 9))
-                            .foregroundColor(.secondary.opacity(0.8))
-                            .lineLimit(2)
-                    }
-                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .padding(10)
         .background(SagyTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous))
+        .animation(SagyTheme.spring, value: isCollapsed)
     }
 
     private var cardHeader: some View {
@@ -1887,10 +1963,12 @@ struct AgentRowCard: View {
                 store.toggleAgentCollapsed(agent.id)
             } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(.secondary)
                         .frame(width: 14, height: 16)
+                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                        .animation(SagyTheme.spring, value: isCollapsed)
 
                     Circle()
                         .fill(agent.installed ? SagyTheme.ok : Color.gray.opacity(0.35))
@@ -1909,6 +1987,7 @@ struct AgentRowCard: View {
                             .padding(.vertical, 1.5)
                             .background(SagyTheme.accentBlue.opacity(0.13))
                             .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }
 
                     Spacer(minLength: 4)
@@ -2036,6 +2115,7 @@ struct AgentRowCard: View {
                     : SagyTheme.subSurface
             )
             .clipShape(RoundedRectangle(cornerRadius: SagyTheme.subCardRadius, style: .continuous))
+            .animation(SagyTheme.quickEase, value: profile.isActive)
         }
         .buttonStyle(.plain)
         .disabled(store.isSwitching || store.isAddingAccount)
@@ -2116,7 +2196,9 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button {
-                    store.showingSettings = false
+                    withAnimation(SagyTheme.navSpring) {
+                        store.showingSettings = false
+                    }
                 } label: {
                     HStack(spacing: 3.5) {
                         Image(systemName: "chevron.left")
@@ -2140,7 +2222,11 @@ struct SettingsView: View {
 
             Picker("", selection: Binding(
                 get: { store.settingsTab },
-                set: { store.settingsTab = $0 }
+                set: { next in
+                    withAnimation(SagyTheme.quickEase) {
+                        store.settingsTab = next
+                    }
+                }
             )) {
                 Text("通用偏好").tag(0)
                 Text("账号管理").tag(1)
@@ -2155,22 +2241,38 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if let pending = store.pendingDelete {
                         DeleteConfirmCard(store: store, target: pending)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                     }
                     if store.editingAlias != nil {
                         ProfileEditCard(store: store)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                     }
                     if store.accountSheetMode != .none {
                         AccountFormCard(store: store)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                     }
                     if store.settingsTab == 0 {
                         generalTab
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .leading).combined(with: .opacity),
+                                removal: .move(edge: .leading).combined(with: .opacity)
+                            ))
                     } else {
                         accountsTab
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .trailing).combined(with: .opacity),
+                                removal: .move(edge: .trailing).combined(with: .opacity)
+                            ))
                     }
                 }
                 .padding(12)
+                .animation(SagyTheme.spring, value: store.pendingDelete)
+                .animation(SagyTheme.spring, value: store.editingAlias)
+                .animation(SagyTheme.spring, value: store.accountSheetMode)
+                .animation(SagyTheme.quickEase, value: store.settingsTab)
             }
             .frame(maxHeight: .infinity)
+            .clipped()
         }
     }
 
@@ -2657,17 +2759,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.setFrame(NSRect(x: round(x), y: round(y), width: width, height: height), display: true)
     }
 
+    private var panelShowGeneration: Int = 0
+
     private func showPanel(forceQuota: Bool = false, useMouseLocation: Bool = false) {
+        panelShowGeneration += 1
         store.refresh(forceQuota: forceQuota)
         store.loadConfig()
         store.loadClaudeHookStatus()
         positionPanelUnderStatusButton(useMouseLocation: useMouseLocation)
+
+        let targetFrame = panel.frame
+        var startFrame = targetFrame
+        startFrame.origin.y += 8
+
+        panel.alphaValue = 0
+        panel.setFrame(startFrame, display: false)
         panel.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+            panel.animator().setFrame(targetFrame, display: true)
+        }
     }
 
     private func hidePanel() {
-        panel.orderOut(nil)
+        let gen = panelShowGeneration
+        var endFrame = panel.frame
+        endFrame.origin.y += 6
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.14
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+            panel.animator().setFrame(endFrame, display: true)
+        }, completionHandler: { [weak self] in
+            guard let self, self.panelShowGeneration == gen else { return }
+            self.panel.orderOut(nil)
+            self.panel.alphaValue = 1
+        })
     }
 
     @objc private func handleExternalOpenRequest() {
