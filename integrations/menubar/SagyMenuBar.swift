@@ -21,10 +21,10 @@ private enum SagyTheme {
     static let surface = Color.primary.opacity(0.048)
     static let subSurface = Color.primary.opacity(0.038)
 
-    static let spring = Animation.easeOut(duration: 0.14)
-    static let navSpring = Animation.easeOut(duration: 0.16)
-    static let meterSpring = Animation.easeOut(duration: 0.22)
-    static let quickEase = Animation.easeOut(duration: 0.14)
+    static let spring = Animation.easeInOut(duration: 0.16)
+    static let navSpring = Animation.easeInOut(duration: 0.18)
+    static let meterSpring = Animation.easeInOut(duration: 0.24)
+    static let quickEase = Animation.easeInOut(duration: 0.15)
 
     static func colorForRemaining(_ rem: Double) -> Color {
         if rem <= 15 { return danger }
@@ -63,7 +63,7 @@ private func acquireSingleInstanceLock() -> Bool {
 }
 
 private var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.6"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.7"
 }
 
 // MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
@@ -2761,8 +2761,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.activate(ignoringOtherApps: true)
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().alphaValue = 1
         }
     }
@@ -2770,8 +2770,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func hidePanel() {
         let gen = panelShowGeneration
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.10
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            ctx.duration = 0.12
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             guard let self, self.panelShowGeneration == gen else { return }
