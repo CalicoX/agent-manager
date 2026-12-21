@@ -58,7 +58,7 @@ private func acquireSingleInstanceLock() -> Bool {
 }
 
 private var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.3"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.4"
 }
 
 // MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
@@ -1134,30 +1134,38 @@ struct HotkeyPill: View {
     let spec: String
 
     var body: some View {
-        Text(formatHotkeyBadge(spec))
-            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-            .foregroundColor(.secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.primary.opacity(0.07))
-            .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+        HStack(spacing: 3) {
+            ForEach(Array(formatHotkeyTokens(spec).enumerated()), id: \.offset) { _, token in
+                Text(token)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Color.primary.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 }
 
-private func formatHotkeyBadge(_ spec: String) -> String {
+private func formatHotkeyTokens(_ spec: String) -> [String] {
     let parts = spec.lowercased().split(separator: "+").map { String($0) }
-    var out = ""
+    var out: [String] = []
     for p in parts {
         switch p {
-        case "ctrl", "control": out += "⌃"
-        case "opt", "option", "alt": out += "⌥"
-        case "shift": out += "⇧"
-        case "cmd", "command": out += "⌘"
-        case "space": out += "Space"
-        default: out += p.uppercased()
+        case "ctrl", "control": out.append("⌃")
+        case "opt", "option", "alt": out.append("⌥")
+        case "shift": out.append("⇧")
+        case "cmd", "command": out.append("⌘")
+        case "space": out.append("Space")
+        default: out.append(p.uppercased())
         }
     }
     return out
+}
+
+private func formatHotkeyBadge(_ spec: String) -> String {
+    formatHotkeyTokens(spec).joined(separator: " ")
 }
 
 // MARK: - Reusable Form & Confirmation Cards
@@ -1874,92 +1882,98 @@ struct AgentRowCard: View {
     }
 
     private var cardHeader: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 10) {
             Button {
                 store.toggleAgentCollapsed(agent.id)
             } label: {
-                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(.secondary)
-                    .frame(width: 14, height: 16)
+                HStack(spacing: 7) {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 14, height: 16)
+
+                    Circle()
+                        .fill(agent.installed ? SagyTheme.ok : Color.gray.opacity(0.35))
+                        .frame(width: 7.5, height: 7.5)
+
+                    Text(agent.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+
+                    if isCollapsed, let active = profileList.first(where: { $0.isActive }) {
+                        Text(active.alias)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(SagyTheme.accentBlue)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(SagyTheme.accentBlue.opacity(0.13))
+                            .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if !surfaceSummary.isEmpty {
+                        Text(surfaceSummary)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.secondary.opacity(0.78))
+                    }
+                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            Circle()
-                .fill(agent.installed ? SagyTheme.ok : Color.gray.opacity(0.35))
-                .frame(width: 7.5, height: 7.5)
+            HStack(spacing: 6) {
+                if profileList.count >= 2 {
+                    Button {
+                        store.toggleNext(agentId: agent.id)
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(SagyTheme.accentBlue)
+                            .frame(width: 24, height: 24)
+                            .background(SagyTheme.accentBlue.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("切换到下一个账号")
+                    .disabled(store.isSwitching)
+                }
 
-            Text(agent.name)
-                .font(.system(size: 13.5, weight: .semibold))
-                .lineLimit(1)
-
-            if isCollapsed, let active = profileList.first(where: { $0.isActive }) {
-                Text(active.alias)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(SagyTheme.accentBlue)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(SagyTheme.accentBlue.opacity(0.13))
-                    .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-            }
-
-            Spacer(minLength: 4)
-
-            if !surfaceSummary.isEmpty {
-                Text(surfaceSummary)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundColor(.secondary.opacity(0.78))
-            }
-
-            if profileList.count >= 2 {
-                Button {
-                    store.toggleNext(agentId: agent.id)
+                Menu {
+                    if profileList.count >= 2 {
+                        Button("切换下一号") {
+                            store.toggleNext(agentId: agent.id)
+                        }
+                    }
+                    Button("保存当前登录快照") {
+                        store.openSaveCurrentSheet(agentId: agent.id)
+                    }
+                    Button("添加 / 登录新账号...") {
+                        store.openAddNewSheet(agentId: agent.id)
+                    }
+                    if let prev = agent.previousAlias, !prev.isEmpty {
+                        Divider()
+                        Button("回滚到上一个凭证（\(prev)）") {
+                            store.rollback(agentId: agent.id)
+                        }
+                    }
+                    Divider()
+                    Button(isCollapsed ? "展开卡片" : "折叠卡片") {
+                        store.toggleAgentCollapsed(agent.id)
+                    }
                 } label: {
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(SagyTheme.accentBlue)
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.secondary)
                         .frame(width: 24, height: 24)
-                        .background(SagyTheme.accentBlue.opacity(0.12))
+                        .background(Color.primary.opacity(0.045))
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .help("切换到下一个账号")
-                .disabled(store.isSwitching)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
             }
-
-            Menu {
-                if profileList.count >= 2 {
-                    Button("切换下一号") {
-                        store.toggleNext(agentId: agent.id)
-                    }
-                }
-                Button("保存当前登录快照") {
-                    store.openSaveCurrentSheet(agentId: agent.id)
-                }
-                Button("添加 / 登录新账号...") {
-                    store.openAddNewSheet(agentId: agent.id)
-                }
-                if let prev = agent.previousAlias, !prev.isEmpty {
-                    Divider()
-                    Button("回滚到上一个凭证（\(prev)）") {
-                        store.rollback(agentId: agent.id)
-                    }
-                }
-                Divider()
-                Button(isCollapsed ? "展开卡片" : "折叠卡片") {
-                    store.toggleAgentCollapsed(agent.id)
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(Color.primary.opacity(0.045))
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
         }
     }
 
