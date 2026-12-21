@@ -18,10 +18,8 @@ private enum SagyTheme {
     static let danger = Color(red: 0.94, green: 0.36, blue: 0.34)
     static let accentBlue = Color(red: 0.28, green: 0.56, blue: 0.98)
 
-    static let surface = Color.primary.opacity(0.036)
-    static let surfaceBorder = Color.primary.opacity(0.075)
-    static let subSurface = Color.primary.opacity(0.03)
-    static let subSurfaceBorder = Color.primary.opacity(0.065)
+    static let surface = Color.primary.opacity(0.048)
+    static let subSurface = Color.primary.opacity(0.038)
 
     static func colorForRemaining(_ rem: Double) -> Color {
         if rem <= 15 { return danger }
@@ -60,7 +58,7 @@ private func acquireSingleInstanceLock() -> Bool {
 }
 
 private var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.2"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.3"
 }
 
 // MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
@@ -1141,11 +1139,7 @@ struct HotkeyPill: View {
             .foregroundColor(.secondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Color.primary.opacity(0.055))
-            .overlay(
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .stroke(Color.primary.opacity(0.09), lineWidth: 0.75)
-            )
+            .background(Color.primary.opacity(0.07))
             .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
     }
 }
@@ -1292,11 +1286,7 @@ struct AccountFormCard: View {
             }
         }
         .padding(11)
-        .background(SagyTheme.accentBlue.opacity(0.07))
-        .overlay(
-            RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous)
-                .stroke(SagyTheme.accentBlue.opacity(0.28), lineWidth: 1)
-        )
+        .background(SagyTheme.accentBlue.opacity(0.10))
         .clipShape(RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous))
     }
 }
@@ -1342,11 +1332,7 @@ struct ProfileEditCard: View {
             }
         }
         .padding(11)
-        .background(SagyTheme.accentBlue.opacity(0.07))
-        .overlay(
-            RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous)
-                .stroke(SagyTheme.accentBlue.opacity(0.28), lineWidth: 1)
-        )
+        .background(SagyTheme.accentBlue.opacity(0.10))
         .clipShape(RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous))
     }
 }
@@ -1380,11 +1366,7 @@ struct DeleteConfirmCard: View {
             }
         }
         .padding(11)
-        .background(SagyTheme.danger.opacity(0.08))
-        .overlay(
-            RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous)
-                .stroke(SagyTheme.danger.opacity(0.3), lineWidth: 1)
-        )
+        .background(SagyTheme.danger.opacity(0.11))
         .clipShape(RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous))
     }
 }
@@ -1579,10 +1561,6 @@ struct PopoverRootView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 28)
                 .background(SagyTheme.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous)
-                        .stroke(SagyTheme.surfaceBorder, lineWidth: 1)
-                )
                 .clipShape(RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous))
             } else {
                 ForEach(store.visibleAgents) { agent in
@@ -1892,10 +1870,6 @@ struct AgentRowCard: View {
         }
         .padding(10)
         .background(SagyTheme.surface)
-        .overlay(
-            RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous)
-                .stroke(SagyTheme.surfaceBorder, lineWidth: 1)
-        )
         .clipShape(RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous))
     }
 
@@ -2044,17 +2018,8 @@ struct AgentRowCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 profile.isActive
-                    ? SagyTheme.accentBlue.opacity(0.085)
+                    ? SagyTheme.accentBlue.opacity(0.12)
                     : SagyTheme.subSurface
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: SagyTheme.subCardRadius, style: .continuous)
-                    .stroke(
-                        profile.isActive
-                            ? SagyTheme.accentBlue.opacity(0.32)
-                            : SagyTheme.subSurfaceBorder,
-                        lineWidth: 0.9
-                    )
             )
             .clipShape(RoundedRectangle(cornerRadius: SagyTheme.subCardRadius, style: .continuous))
         }
@@ -2391,10 +2356,6 @@ struct SettingsView: View {
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SagyTheme.surface)
-        .overlay(
-            RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous)
-                .stroke(SagyTheme.surfaceBorder, lineWidth: 1)
-        )
         .clipShape(RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous))
     }
 
@@ -2507,10 +2468,6 @@ struct SettingsView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SagyTheme.surface)
-        .overlay(
-            RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous)
-                .stroke(SagyTheme.surfaceBorder, lineWidth: 1)
-        )
         .clipShape(RoundedRectangle(cornerRadius: SagyTheme.cardRadius, style: .continuous))
     }
 }
@@ -2606,8 +2563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         vibrancy.wantsLayer = true
         vibrancy.layer?.cornerRadius = SagyTheme.panelRadius
         vibrancy.layer?.masksToBounds = true
-        vibrancy.layer?.borderWidth = 0.75
-        vibrancy.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.55).cgColor
+        vibrancy.layer?.borderWidth = 0
 
         let hosting = NSHostingController(rootView: PopoverRootView(store: store))
         hosting.sizingOptions = []
