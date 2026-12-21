@@ -21,10 +21,10 @@ private enum SagyTheme {
     static let surface = Color.primary.opacity(0.048)
     static let subSurface = Color.primary.opacity(0.038)
 
-    static let spring = Animation.spring(response: 0.28, dampingFraction: 0.84)
-    static let navSpring = Animation.spring(response: 0.30, dampingFraction: 0.86)
-    static let meterSpring = Animation.spring(response: 0.45, dampingFraction: 0.84)
-    static let quickEase = Animation.easeInOut(duration: 0.20)
+    static let spring = Animation.easeOut(duration: 0.14)
+    static let navSpring = Animation.easeOut(duration: 0.16)
+    static let meterSpring = Animation.easeOut(duration: 0.22)
+    static let quickEase = Animation.easeOut(duration: 0.14)
 
     static func colorForRemaining(_ rem: Double) -> Color {
         if rem <= 15 { return danger }
@@ -63,7 +63,7 @@ private func acquireSingleInstanceLock() -> Bool {
 }
 
 private var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.5"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.6"
 }
 
 // MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
@@ -1432,17 +1432,17 @@ struct PopoverRootView: View {
                             store.errorMessage = nil
                         }
                     }
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(.opacity)
                 } else if let toast = store.successToast {
                     bannerView(text: toast, color: SagyTheme.ok, icon: "checkmark.circle.fill") {
                         withAnimation(SagyTheme.spring) {
                             store.successToast = nil
                         }
                     }
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(.opacity)
                 } else if !store.showingSettings, let alert = store.lowQuotaAlerts.first {
                     lowQuotaBanner(alert)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .transition(.opacity)
                 }
             }
             .animation(SagyTheme.spring, value: store.errorMessage)
@@ -1452,24 +1452,21 @@ struct PopoverRootView: View {
             ZStack {
                 if store.showingSettings {
                     SettingsView(store: store)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .trailing).combined(with: .opacity),
-                            removal: .move(edge: .trailing).combined(with: .opacity)
-                        ))
+                        .transition(.opacity)
                 } else {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 10) {
                             if let pending = store.pendingDelete {
                                 DeleteConfirmCard(store: store, target: pending)
-                                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                                    .transition(.opacity)
                             }
                             if store.editingAlias != nil {
                                 ProfileEditCard(store: store)
-                                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                                    .transition(.opacity)
                             }
                             if store.accountSheetMode != .none {
                                 AccountFormCard(store: store)
-                                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                                    .transition(.opacity)
                             }
                             agentsSection
                         }
@@ -1480,10 +1477,7 @@ struct PopoverRootView: View {
                         .animation(SagyTheme.spring, value: store.accountSheetMode)
                     }
                     .frame(maxHeight: .infinity)
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .leading).combined(with: .opacity),
-                        removal: .move(edge: .leading).combined(with: .opacity)
-                    ))
+                    .transition(.opacity)
                 }
             }
             .frame(maxHeight: .infinity)
@@ -1948,7 +1942,7 @@ struct AgentRowCard: View {
                         }
                     }
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(.opacity)
             }
         }
         .padding(10)
@@ -1987,7 +1981,7 @@ struct AgentRowCard: View {
                             .padding(.vertical, 1.5)
                             .background(SagyTheme.accentBlue.opacity(0.13))
                             .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                            .transition(.opacity)
                     }
 
                     Spacer(minLength: 4)
@@ -2241,28 +2235,22 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if let pending = store.pendingDelete {
                         DeleteConfirmCard(store: store, target: pending)
-                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                            .transition(.opacity)
                     }
                     if store.editingAlias != nil {
                         ProfileEditCard(store: store)
-                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                            .transition(.opacity)
                     }
                     if store.accountSheetMode != .none {
                         AccountFormCard(store: store)
-                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                            .transition(.opacity)
                     }
                     if store.settingsTab == 0 {
                         generalTab
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .leading).combined(with: .opacity),
-                                removal: .move(edge: .leading).combined(with: .opacity)
-                            ))
+                            .transition(.opacity)
                     } else {
                         accountsTab
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .trailing).combined(with: .opacity),
-                                removal: .move(edge: .trailing).combined(with: .opacity)
-                            ))
+                            .transition(.opacity)
                     }
                 }
                 .padding(12)
@@ -2768,33 +2756,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.loadClaudeHookStatus()
         positionPanelUnderStatusButton(useMouseLocation: useMouseLocation)
 
-        let targetFrame = panel.frame
-        var startFrame = targetFrame
-        startFrame.origin.y += 8
-
         panel.alphaValue = 0
-        panel.setFrame(startFrame, display: false)
         panel.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.22
+            ctx.duration = 0.14
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
-            panel.animator().setFrame(targetFrame, display: true)
         }
     }
 
     private func hidePanel() {
         let gen = panelShowGeneration
-        var endFrame = panel.frame
-        endFrame.origin.y += 6
-
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.14
+            ctx.duration = 0.10
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
-            panel.animator().setFrame(endFrame, display: true)
         }, completionHandler: { [weak self] in
             guard let self, self.panelShowGeneration == gen else { return }
             self.panel.orderOut(nil)
