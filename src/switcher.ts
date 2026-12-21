@@ -354,7 +354,7 @@ export class AccountSwitcher {
       const detail = targetProfile.email ? `${targetAlias} (${targetProfile.email})` : targetAlias;
       const suffix = shouldLaunch ? " · 应用已重启" : "";
       this.notify(
-        `sagy · ${this.adapter.displayName} 账号已切换`,
+        `Agent Manager · ${this.adapter.displayName} 账号已切换`,
         `当前生效: ${detail}${suffix}`,
       );
     }

@@ -2,24 +2,33 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_SRC="$ROOT_DIR/dist/Sagy.app"
-APP_DST="/Applications/Sagy.app"
+APP_SRC="$ROOT_DIR/dist/Agent Manager.app"
+APP_DST="/Applications/Agent Manager.app"
+LEGACY_APP="/Applications/Sagy.app"
 
 if [ ! -d "$APP_SRC" ]; then
   echo "未找到 $APP_SRC，请先运行 npm run build:app"
   exit 1
 fi
 
+pkill -9 -x AgentManager 2>/dev/null || true
 pkill -9 -x Sagy 2>/dev/null || true
 sleep 0.3
 
-rm -rf "$APP_DST"
+rm -rf "$LEGACY_APP" "$APP_DST"
 cp -R "$APP_SRC" "$APP_DST"
 
-PLIST="$HOME/Library/LaunchAgents/com.sagy.menubar.plist"
-if [ -f "$PLIST" ]; then
-  /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $APP_DST/Contents/MacOS/Sagy" "$PLIST" 2>/dev/null || true
+# Migrate legacy LaunchAgent plist if user enabled launch-at-login
+LEGACY_PLIST="$HOME/Library/LaunchAgents/com.sagy.menubar.plist"
+PLIST="$HOME/Library/LaunchAgents/com.agentmanager.menubar.plist"
+if [ -f "$LEGACY_PLIST" ] && [ ! -f "$PLIST" ]; then
+  mv "$LEGACY_PLIST" "$PLIST"
+  /usr/libexec/PlistBuddy -c "Set :Label com.agentmanager.menubar" "$PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $APP_DST/Contents/MacOS/AgentManager" "$PLIST" 2>/dev/null || true
+elif [ -f "$PLIST" ]; then
+  /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $APP_DST/Contents/MacOS/AgentManager" "$PLIST" 2>/dev/null || true
+  rm -f "$LEGACY_PLIST" 2>/dev/null || true
 fi
 
 open "$APP_DST"
-echo "✔ 已替换为新版 /Applications/Sagy.app (v0.4.7) 并启动"
+echo "✔ 已替换为新版 /Applications/Agent Manager.app (v0.5.0) 并启动"

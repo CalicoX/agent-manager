@@ -132,7 +132,7 @@ export function evaluateQuotaAlerts(
             label: win.label,
             remainingPercent: rem,
             suggestedAlias,
-            title: `sagy · ${agent.name} 额度告急`,
+            title: `Agent Manager · ${agent.name} 额度告急`,
             message: `${win.label}${acctText} 仅剩 ${Math.round(rem)}%${switchHint}`,
           };
           // Include active low-quota alerts in current dashboard banner.
@@ -164,7 +164,7 @@ export function evaluateQuotaAlerts(
               alias: target.alias,
               label: win.label,
               remainingPercent: rem,
-              title: `sagy · ${agent.name} 额度已恢复`,
+              title: `Agent Manager · ${agent.name} 额度已恢复`,
               message: `${win.label}${acctText} 已恢复至 ${Math.round(rem)}%`,
             };
             newAlerts.push(alert);

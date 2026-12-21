@@ -45,10 +45,10 @@ private func friendlyWindowLabel(_ raw: String) -> String {
 // MARK: - Kernel-level Single Instance Guard
 
 private var singleInstanceLockFd: Int32 = -1
-private let openPopoverNotification = Notification.Name("com.sagy.menubar.openPopover")
+private let openPopoverNotification = Notification.Name("com.agentmanager.menubar.openPopover")
 
 private func acquireSingleInstanceLock() -> Bool {
-    let lockPath = "/tmp/sagy-menubar-\(getuid()).lock"
+    let lockPath = "/tmp/agent-manager-menubar-\(getuid()).lock"
     let fd = open(lockPath, O_CREAT | O_RDWR, 0o600)
     guard fd >= 0 else { return false }
     if flock(fd, LOCK_EX | LOCK_NB) != 0 {
@@ -63,7 +63,7 @@ private func acquireSingleInstanceLock() -> Bool {
 }
 
 private var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.7"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0"
 }
 
 // MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
@@ -387,7 +387,7 @@ enum SagyRunner {
         let fm = FileManager.default
         let env = ProcessInfo.processInfo.environment
 
-        if let customBin = env["SAGY_BIN"], fm.isExecutableFile(atPath: customBin) {
+        if let customBin = env["AGENT_MANAGER_BIN"] ?? env["SAGY_BIN"], fm.isExecutableFile(atPath: customBin) {
             return (customBin, [])
         }
 
@@ -402,14 +402,18 @@ enum SagyRunner {
         let nodeBin = resolveNodeBinary(preferred: hints?.nodePath)
 
         if let resURL = Bundle.main.resourceURL {
-            let bundled = resURL.appendingPathComponent("sagy-core/bin/sagy.mjs").path
+            let bundled = resURL.appendingPathComponent("agent-manager-core/bin/agent-manager.mjs").path
             if fm.fileExists(atPath: bundled), let node = nodeBin {
                 return (node, [bundled])
+            }
+            let legacyBundled = resURL.appendingPathComponent("sagy-core/bin/sagy.mjs").path
+            if fm.fileExists(atPath: legacyBundled), let node = nodeBin {
+                return (node, [legacyBundled])
             }
         }
 
         if let repoDir = hints?.repoDir {
-            let repoBin = URL(fileURLWithPath: repoDir).appendingPathComponent("bin/sagy.mjs").path
+            let repoBin = URL(fileURLWithPath: repoDir).appendingPathComponent("bin/agent-manager.mjs").path
             if fm.fileExists(atPath: repoBin), let node = nodeBin {
                 return (node, [repoBin])
             }
@@ -417,12 +421,12 @@ enum SagyRunner {
 
         let selfURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         let siblingBin = selfURL.deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("bin/sagy.mjs").path
+            .appendingPathComponent("bin/agent-manager.mjs").path
         if fm.fileExists(atPath: siblingBin), let node = nodeBin {
             return (node, [siblingBin])
         }
 
-        return ("/usr/bin/env", ["sagy"])
+        return ("/usr/bin/env", ["agent-manager"])
     }
 
     private static func resolveNodeBinary(preferred: String?) -> String? {
@@ -540,10 +544,17 @@ final class SagyStore: ObservableObject {
 
     private var timer: Timer?
     private var addPollTimer: Timer?
-    private let launchAgentURL = URL(fileURLWithPath: "\(NSHomeDirectory())/Library/LaunchAgents/com.sagy.menubar.plist")
+    private let launchAgentURL = URL(fileURLWithPath: "\(NSHomeDirectory())/Library/LaunchAgents/com.agentmanager.menubar.plist")
+    private let legacyLaunchAgentURL = URL(fileURLWithPath: "\(NSHomeDirectory())/Library/LaunchAgents/com.sagy.menubar.plist")
 
     init() {
-        launchAtLogin = FileManager.default.fileExists(atPath: launchAgentURL.path)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: launchAgentURL.path) && fm.fileExists(atPath: legacyLaunchAgentURL.path) {
+            launchAtLogin = true
+            setLaunchAtLogin(true)
+        } else {
+            launchAtLogin = fm.fileExists(atPath: launchAgentURL.path)
+        }
     }
 
     func startAutoRefresh() {
@@ -784,7 +795,7 @@ final class SagyStore: ObservableObject {
         isSwitching = true
         switchingTarget = agentId
         errorMessage = nil
-        onStatusBarUpdate?("arrow.triangle.2.circlepath", "sagy · 正在切换 \(agentName(agentId)) 账号...")
+        onStatusBarUpdate?("arrow.triangle.2.circlepath", "Agent Manager · 正在切换 \(agentName(agentId)) 账号...")
 
         SagyRunner.run(["toggle", "--agent", agentId, "--json"]) { [weak self] code, _, stderr in
             guard let self else { return }
@@ -806,7 +817,7 @@ final class SagyStore: ObservableObject {
         isSwitching = true
         switchingTarget = "\(agentId)/\(alias)"
         errorMessage = nil
-        onStatusBarUpdate?("arrow.triangle.2.circlepath", "sagy · 正在切换至 \(alias)...")
+        onStatusBarUpdate?("arrow.triangle.2.circlepath", "Agent Manager · 正在切换至 \(alias)...")
 
         SagyRunner.run(["switch", alias, "--agent", agentId, "--json"]) { [weak self] code, _, stderr in
             guard let self else { return }
@@ -827,7 +838,7 @@ final class SagyStore: ObservableObject {
         guard !isSwitching else { return }
         isSwitching = true
         errorMessage = nil
-        onStatusBarUpdate?("arrow.uturn.backward.circle", "sagy · 正在回滚 \(agentName(agentId))...")
+        onStatusBarUpdate?("arrow.uturn.backward.circle", "Agent Manager · 正在回滚 \(agentName(agentId))...")
 
         SagyRunner.run(["rollback", "--agent", agentId]) { [weak self] code, _, stderr in
             guard let self else { return }
@@ -968,7 +979,7 @@ final class SagyStore: ObservableObject {
 
         isAddingAccount = true
         errorMessage = nil
-        onStatusBarUpdate?("arrow.triangle.2.circlepath", "sagy · 等待 \(agentName(agentId)) 新账号登录完成...")
+        onStatusBarUpdate?("arrow.triangle.2.circlepath", "Agent Manager · 等待 \(agentName(agentId)) 新账号登录完成...")
 
         addPollTimer?.invalidate()
         let deadline = Date().addingTimeInterval(300)
@@ -1089,7 +1100,7 @@ final class SagyStore: ObservableObject {
         if enabled {
             let execPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
             let plist: [String: Any] = [
-                "Label": "com.sagy.menubar",
+                "Label": "com.agentmanager.menubar",
                 "ProgramArguments": [execPath],
                 "RunAtLoad": true,
                 "KeepAlive": false,
@@ -1098,6 +1109,7 @@ final class SagyStore: ObservableObject {
                 try fm.createDirectory(at: launchAgentURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
                 try data.write(to: launchAgentURL)
+                try? fm.removeItem(at: legacyLaunchAgentURL)
                 launchAtLogin = true
                 flashToast("已开启开机自启")
             } catch {
@@ -1106,13 +1118,14 @@ final class SagyStore: ObservableObject {
             }
         } else {
             try? fm.removeItem(at: launchAgentURL)
+            try? fm.removeItem(at: legacyLaunchAgentURL)
             launchAtLogin = false
             flashToast("已关闭开机自启")
         }
     }
 
     func openConfigFolder() {
-        let dir = "\(NSHomeDirectory())/.config/sagy"
+        let dir = "\(NSHomeDirectory())/.config/agent-manager"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         NSWorkspace.shared.open(URL(fileURLWithPath: dir))
     }
@@ -1120,9 +1133,9 @@ final class SagyStore: ObservableObject {
     private func updateMenuBarTitle() {
         let hasLow = dashboard?.hasLowQuota == true
         let symbol = hasLow ? "bolt.badge.exclamationmark" : "bolt.fill"
-        var tip = activeAlias.map { "sagy · 当前账号: \($0)" } ?? "sagy"
+        var tip = activeAlias.map { "Agent Manager · 当前账号: \($0)" } ?? "Agent Manager"
         if let firstAlert = lowQuotaAlerts.first {
-            tip = "sagy · 低额度预警: \(firstAlert.message)"
+            tip = "Agent Manager · 低额度预警: \(firstAlert.message)"
         }
         onStatusBarUpdate?(symbol, tip)
     }
@@ -1490,28 +1503,54 @@ struct PopoverRootView: View {
         .frame(width: SagyTheme.panelWidth, height: SagyTheme.panelHeight)
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 9) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: store.dashboard?.hasLowQuota == true
-                                ? [SagyTheme.warn, SagyTheme.danger]
-                                : [Color(red: 0.25, green: 0.56, blue: 0.99), Color(red: 0.36, green: 0.42, blue: 0.96)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+    private var headerIcon: some View {
+        Group {
+            if store.dashboard?.hasLowQuota == true {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [SagyTheme.warn, SagyTheme.danger],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
                         )
-                    )
-                    .frame(width: 30, height: 30)
-                Image(systemName: store.dashboard?.hasLowQuota == true ? "exclamationmark" : "bolt.fill")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(.white)
+                    Image(systemName: "exclamationmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.white)
+                }
+            } else if let iconURL = Bundle.main.resourceURL?.appendingPathComponent("app-icon-128.png"),
+                      let nsImg = NSImage(contentsOf: iconURL) {
+                Image(nsImage: nsImg)
+                    .resizable()
+                    .interpolation(.high)
+                    .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(red: 0.25, green: 0.56, blue: 0.99), Color(red: 0.36, green: 0.42, blue: 0.96)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.white)
+                }
             }
+        }
+        .frame(width: 32, height: 32)
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            headerIcon
 
             VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 6) {
-                    Text("sagy")
+                    Text("Agent Manager")
                         .font(.system(size: 15, weight: .semibold))
                     Text("v\(appVersionString)")
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -1552,7 +1591,7 @@ struct PopoverRootView: View {
 
                 IconActionButton(
                     systemName: "power",
-                    helpText: "退出 sagy"
+                    helpText: "退出 Agent Manager"
                 ) {
                     NSApplication.shared.terminate(nil)
                 }
@@ -1676,7 +1715,7 @@ struct PopoverRootView: View {
                 .foregroundColor(.secondary)
             }
             .buttonStyle(.plain)
-            .help("打开 ~/.config/sagy")
+            .help("打开 ~/.config/agent-manager")
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8.5)
@@ -2597,7 +2636,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
             button.title = ""
-            applyStatusIcon(symbolName: "bolt.fill", tooltip: "sagy")
+            applyStatusIcon(symbolName: "bolt.fill", tooltip: "Agent Manager")
             button.action = #selector(togglePanel(_:))
             button.target = self
         }

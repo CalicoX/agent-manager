@@ -145,18 +145,21 @@ export class KeychainVault {
   private readonly backend: KeychainBackend;
   private readonly servicePrefix: string;
   private readonly agentId?: string;
+  private readonly legacyPrefixes: string[];
 
   constructor(backend: KeychainBackend, servicePrefix: string, agentId?: string) {
     this.backend = backend;
     this.servicePrefix = servicePrefix;
     this.agentId = agentId;
+    this.legacyPrefixes =
+      servicePrefix === "sagy.profile" ? [] : ["sagy.profile"];
   }
 
-  private vaultService(alias: string, legacy = false): string {
+  private vaultService(alias: string, prefix = this.servicePrefix, legacy = false): string {
     if (legacy || !this.agentId) {
-      return `${this.servicePrefix}.${alias}`;
+      return `${prefix}.${alias}`;
     }
-    return `${this.servicePrefix}.${this.agentId}.${alias}`;
+    return `${prefix}.${this.agentId}.${alias}`;
   }
 
   private static readonly CHUNK_SIZE = 768;
@@ -210,19 +213,29 @@ export class KeychainVault {
   }
 
   loadSnapshot(alias: string): AccountSnapshot | null {
-    const current = this.loadFromService(this.vaultService(alias));
-    if (current) return current;
-    if (this.agentId === "antigravity") {
-      return this.loadFromService(this.vaultService(alias, true));
+    const prefixes = [this.servicePrefix, ...this.legacyPrefixes];
+    for (const prefix of prefixes) {
+      const current = this.loadFromService(this.vaultService(alias, prefix));
+      if (current) return current;
+      if (this.agentId === "antigravity") {
+        const legacySingle = this.loadFromService(this.vaultService(alias, prefix, true));
+        if (legacySingle) return legacySingle;
+      }
     }
     return null;
   }
 
   deleteSnapshot(alias: string): boolean {
-    let removed = this.deleteFromService(this.vaultService(alias));
-    if (this.agentId === "antigravity") {
-      if (this.deleteFromService(this.vaultService(alias, true))) {
+    let removed = false;
+    const prefixes = [this.servicePrefix, ...this.legacyPrefixes];
+    for (const prefix of prefixes) {
+      if (this.deleteFromService(this.vaultService(alias, prefix))) {
         removed = true;
+      }
+      if (this.agentId === "antigravity") {
+        if (this.deleteFromService(this.vaultService(alias, prefix, true))) {
+          removed = true;
+        }
       }
     }
     return removed;

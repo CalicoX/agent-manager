@@ -67,7 +67,7 @@ function formatSurfaceBadges(agent: AgentUsageReport): string {
 
 export function renderUsageDashboard(dashboard: UsageDashboard, showAll = false): string {
   const lines: string[] = [];
-  lines.push(c.bold("sagy · 本机 AI Agent 用量与重置总览"));
+  lines.push(c.bold("Agent Manager · 本机 AI Agent 用量与重置总览"));
   lines.push(
     c.dim(
       `已检测到 ${dashboard.installedCount}/${dashboard.totalScanned} 款 Agent 软件 · 更新时间 ${new Date(dashboard.generatedAt).toLocaleString()}`,

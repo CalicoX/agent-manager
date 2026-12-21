@@ -11,15 +11,34 @@ export function expandHome(inputPath: string, homeDir = os.homedir()): string {
   return inputPath;
 }
 
+export const DEFAULT_CONFIG_DIRNAME = "agent-manager";
+export const LEGACY_CONFIG_DIRNAME = "sagy";
+export const DEFAULT_VAULT_SERVICE_PREFIX = "agent-manager.profile";
+export const LEGACY_VAULT_SERVICE_PREFIX = "sagy.profile";
+
+function migrateLegacyConfigDir(targetDir: string, legacyDir: string): void {
+  if (fs.existsSync(targetDir) || !fs.existsSync(legacyDir)) return;
+  try {
+    fs.cpSync(legacyDir, targetDir, { recursive: true, preserveTimestamps: true });
+    fs.chmodSync(targetDir, 0o700);
+  } catch {
+    // non-fatal: caller will proceed and create target dir on write
+  }
+}
+
 export function getSagyDir(env = process.env, homeDir = os.homedir()): string {
+  if (env.AGENT_MANAGER_HOME && env.AGENT_MANAGER_HOME.trim().length > 0) {
+    return expandHome(env.AGENT_MANAGER_HOME.trim(), homeDir);
+  }
   if (env.SAGY_HOME && env.SAGY_HOME.trim().length > 0) {
     return expandHome(env.SAGY_HOME.trim(), homeDir);
   }
   const xdgConfig = env.XDG_CONFIG_HOME?.trim();
-  if (xdgConfig) {
-    return path.join(expandHome(xdgConfig, homeDir), "sagy");
-  }
-  return path.join(homeDir, ".config", "sagy");
+  const baseDir = xdgConfig ? expandHome(xdgConfig, homeDir) : path.join(homeDir, ".config");
+  const targetDir = path.join(baseDir, DEFAULT_CONFIG_DIRNAME);
+  const legacyDir = path.join(baseDir, LEGACY_CONFIG_DIRNAME);
+  migrateLegacyConfigDir(targetDir, legacyDir);
+  return targetDir;
 }
 
 export function getConfigPath(sagyDir = getSagyDir()): string {
@@ -37,7 +56,7 @@ export function getTelemetryDir(sagyDir = getSagyDir()): string {
 export function createDefaultConfig(): SagyConfig {
   return {
     version: 1,
-    vaultServicePrefix: "sagy.profile",
+    vaultServicePrefix: DEFAULT_VAULT_SERVICE_PREFIX,
     notifications: true,
     refreshIntervalSeconds: 60,
     hiddenAgentIds: [],

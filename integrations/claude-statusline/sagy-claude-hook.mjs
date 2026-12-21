@@ -31,9 +31,14 @@ try {
   process.exit(0);
 }
 
-const sagyDir = process.env.SAGY_HOME
-  ? process.env.SAGY_HOME
-  : path.join(os.homedir(), ".config", "sagy");
+const sagyDir = process.env.AGENT_MANAGER_HOME
+  ? process.env.AGENT_MANAGER_HOME
+  : process.env.SAGY_HOME
+    ? process.env.SAGY_HOME
+    : fs.existsSync(path.join(os.homedir(), ".config", "agent-manager")) ||
+        !fs.existsSync(path.join(os.homedir(), ".config", "sagy"))
+      ? path.join(os.homedir(), ".config", "agent-manager")
+      : path.join(os.homedir(), ".config", "sagy");
 const telemetryDir = path.join(sagyDir, "telemetry");
 fs.mkdirSync(telemetryDir, { recursive: true, mode: 0o700 });
 

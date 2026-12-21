@@ -1,10 +1,11 @@
 {
-  "name": "sagy",
-  "version": "0.4.7",
-  "description": "One-click account switcher for Google Antigravity CLI (agy) and Antigravity Desktop App on macOS",
+  "name": "agent-manager",
+  "version": "0.5.0",
+  "description": "macOS menubar app & CLI for AI Coding Agent multi-account switching and quota monitoring",
   "type": "module",
   "bin": {
-    "sagy": "./bin/sagy.mjs"
+    "agent-manager": "./bin/agent-manager.mjs",
+    "amgr": "./bin/agent-manager.mjs"
   },
   "engines": {
     "node": ">=22.18.0"
@@ -14,7 +15,7 @@
     "test": "node --test tests/*.test.ts",
     "build:app": "bash scripts/build-app.sh",
     "deploy:app": "bash scripts/install-and-restart.sh",
-    "restart:app": "pkill -9 -x Sagy || true; open dist/Sagy.app"
+    "restart:app": "pkill -9 -x AgentManager || true; open \"dist/Agent Manager.app\""
   },
   "keywords": [
     "antigravity",

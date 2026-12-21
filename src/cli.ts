@@ -78,28 +78,28 @@ function parseArgs(argv: string[]): ParsedArgs {
 }
 
 function printHelp(): void {
-  console.log(`sagy - Antigravity (agy CLI + Desktop) 一键账号切换 & 本机 Agent 用量监控
+  console.log(`agent-manager (amgr) - AI Coding Agent 多账号切换 & 额度监控
 
 用法:
-  sagy                           在已保存账号间一键互切（默认 Antigravity）
-  sagy toggle [选项]             强制执行一键互切（自动同步 CLI + Desktop）
-  sagy switch <别名 | ->         切换到指定账号（- 表示切回上一个账号）
-  sagy use <别名 | ->            switch 的别名
-  sagy save <别名> [选项]        保存当前已登录的账号快照到 macOS Keychain
-  sagy add <别名> [选项]         尝试注销并登录新账号（仅部分 Agent 支持自动登录）
-  sagy list / status [--json]    查看已保存的账号及当前生效状态
-  sagy edit <别名> [选项]        编辑账号邮箱/备注（不修改凭证）
-  sagy usage [--all] [--json]    扫描本机所有 AI Agent 软件并统计用量与重置倒计时
-  sagy agents [--all] [--json]   usage 的别名
-  sagy hook claude <cmd>         管理 Claude Code statusLine 钩子（status / enable / disable）
-  sagy remove <别名>             删除已保存的账号快照
-  sagy rollback                  回滚到上一次切换前的凭证状态
-  sagy config get [--json]       查看配置
-  sagy config set <key> <value>  修改配置（notifications / refresh-interval / hidden-agents /
+  agent-manager                  在已保存账号间一键互切（默认 Antigravity）
+  amgr toggle [选项]             强制执行一键互切（自动同步 CLI + Desktop）
+  amgr switch <别名 | ->         切换到指定账号（- 表示切回上一个账号）
+  amgr use <别名 | ->            switch 的别名
+  amgr save <别名> [选项]        保存当前已登录的账号快照到 macOS Keychain
+  amgr add <别名> [选项]         尝试注销并登录新账号（仅部分 Agent 支持自动登录）
+  amgr list / status [--json]    查看已保存的账号及当前生效状态
+  amgr edit <别名> [选项]        编辑账号邮箱/备注（不修改凭证）
+  amgr usage [--all] [--json]    扫描本机所有 AI Agent 软件并统计用量与重置倒计时
+  amgr agents [--all] [--json]   usage 的别名
+  amgr hook claude <cmd>         管理 Claude Code statusLine 钩子（status / enable / disable）
+  amgr remove <别名>             删除已保存的账号快照
+  amgr rollback                  回滚到上一次切换前的凭证状态
+  amgr config get [--json]       查看配置
+  amgr config set <key> <value>  修改配置（notifications / refresh-interval / hidden-agents /
                                  agent-order / collapsed-agents / quota-alerts / low-quota-alert /
                                  hotkey-toggle / hotkey-switch）
-  sagy init                      生成默认配置文件 (~/.config/sagy/config.json)
-  sagy doctor                    检查环境、适配器与各 Agent 账号状态
+  amgr init                      生成默认配置文件 (~/.config/agent-manager/config.json)
+  amgr doctor                    检查环境、适配器与各 Agent 账号状态
 
 常用选项:
   --agent <id>                   指定 Agent（默认 antigravity；如 codex / claude-code / gemini-cli）
@@ -358,7 +358,7 @@ async function run(): Promise<void> {
       }
       if (!flags["no-notify"] && runtime.config.notifications) {
         sendMacNotification(
-          `sagy · 新账号添加成功`,
+          `Agent Manager · 新账号添加成功`,
           `已保存 "${meta.alias}"（${agentId}）`,
         );
       }
@@ -639,7 +639,7 @@ async function run(): Promise<void> {
 
     case "doctor": {
       const cfgPath = getConfigPath(runtime.sagyDir);
-      console.log("sagy 环境诊断:\n");
+      console.log("Agent Manager 环境诊断:\n");
       console.log(`  配置目录:   ${runtime.sagyDir}`);
       console.log(`  配置文件:   ${fs.existsSync(cfgPath) ? cfgPath : `${cfgPath} (使用内置默认配置)`}`);
 
@@ -686,7 +686,7 @@ async function run(): Promise<void> {
     }
 
     default:
-      throw new Error(`未知命令 "${command}"。请运行 \`sagy --help\` 查看可用命令。`);
+      throw new Error(`未知命令 "${command}"。请运行 \`agent-manager --help\` 查看可用命令。`);
   }
 }
 

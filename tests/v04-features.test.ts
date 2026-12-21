@@ -8,8 +8,9 @@ import { disableClaudeHook, enableClaudeHook, getClaudeHookStatus } from "../src
 import { evaluateQuotaAlerts } from "../src/agents/quota-alerts.ts";
 import { estimateTokenCostUsd, formatCostUsd } from "../src/agents/reset-calc.ts";
 import { scanAllAgents } from "../src/agents/scanner.ts";
-import { createDefaultConfig } from "../src/config.ts";
-import type { AgentUsageReport } from "../src/types.ts";
+import { KeychainVault, type KeychainBackend } from "../src/adapters/keychain.ts";
+import { createDefaultConfig, getSagyDir } from "../src/config.ts";
+import type { AccountSnapshot, AgentUsageReport, EncodedSecret } from "../src/types.ts";
 
 test("estimateTokenCostUsd and formatCostUsd calculate readable estimates", () => {
   const cost = estimateTokenCostUsd("claude-code", {
@@ -247,5 +248,42 @@ test("status CLI reports agent-specific header and config CLI supports v0.4 keys
     assert.equal(config.hotkeys.switchAntigravity, "");
   } finally {
     fs.rmSync(sagyDir, { recursive: true, force: true });
+  }
+});
+
+test("migrates legacy ~/.config/sagy dir and reads legacy sagy.profile Keychain prefix", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "amgr-migrate-"));
+  try {
+    const legacyDir = path.join(fakeHome, ".config", "sagy");
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, "profiles.json"), JSON.stringify({ version: 2, agents: {} }));
+
+    const resolved = getSagyDir({}, fakeHome);
+    assert.equal(resolved, path.join(fakeHome, ".config", "agent-manager"));
+    assert.equal(fs.existsSync(path.join(resolved, "profiles.json")), true);
+    assert.equal(fs.existsSync(path.join(legacyDir, "profiles.json")), true);
+
+    const store = new Map<string, EncodedSecret>();
+    const backend: KeychainBackend = {
+      get: (s, a) => store.get(`${s}\0${a}`) ?? null,
+      set: (s, a, v) => { store.set(`${s}\0${a}`, v); },
+      delete: (s, a) => store.delete(`${s}\0${a}`),
+    };
+    const legacyVault = new KeychainVault(backend, "sagy.profile", "antigravity");
+    const snap: AccountSnapshot = {
+      version: 1,
+      capturedAt: "2026-12-21T00:00:00Z",
+      slots: { unified: { encoding: "utf8", value: "tok" } },
+      files: [],
+      sqlite: [],
+    };
+    legacyVault.saveSnapshot("personal", snap);
+
+    const newVault = new KeychainVault(backend, "agent-manager.profile", "antigravity");
+    assert.deepEqual(newVault.loadSnapshot("personal"), snap);
+    assert.equal(newVault.deleteSnapshot("personal"), true);
+    assert.equal(legacyVault.loadSnapshot("personal"), null);
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });

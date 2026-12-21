@@ -19,10 +19,10 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build and sign Sagy.app
+      - name: Build and sign Agent Manager.app
         run: npm run build:app
 
       - name: Verify app bundle
         run: |
-          test -d dist/Sagy.app
-          codesign --verify --deep --strict dist/Sagy.app
+          test -d "dist/Agent Manager.app"
+          codesign --verify --deep --strict "dist/Agent Manager.app"
