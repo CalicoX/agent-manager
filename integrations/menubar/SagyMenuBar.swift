@@ -7,8 +7,8 @@ import SwiftUI
 // MARK: - Design Tokens
 
 private enum SagyTheme {
-    static let panelWidth: CGFloat = 404
-    static let panelHeight: CGFloat = 600
+    static let panelWidth: CGFloat = 432
+    static let panelHeight: CGFloat = 620
     static let panelRadius: CGFloat = 14
     static let cardRadius: CGFloat = 11
     static let subCardRadius: CGFloat = 8
@@ -60,7 +60,7 @@ private func acquireSingleInstanceLock() -> Bool {
 }
 
 private var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.2"
 }
 
 // MARK: - Global Hotkey Manager (Carbon RegisterEventHotKey - no Accessibility permission required)
@@ -1120,11 +1120,11 @@ struct IconActionButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundColor(isActive ? SagyTheme.accentBlue : .secondary)
-                .frame(width: 24, height: 24)
-                .background(isActive ? SagyTheme.accentBlue.opacity(0.14) : Color.primary.opacity(0.04))
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .frame(width: 28, height: 28)
+                .background(isActive ? SagyTheme.accentBlue.opacity(0.14) : Color.primary.opacity(0.045))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
@@ -1137,16 +1137,16 @@ struct HotkeyPill: View {
 
     var body: some View {
         Text(formatHotkeyBadge(spec))
-            .font(.system(size: 9, weight: .medium, design: .monospaced))
+            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
             .foregroundColor(.secondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(Color.primary.opacity(0.05))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.primary.opacity(0.055))
             .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .stroke(Color.primary.opacity(0.09), lineWidth: 0.75)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
     }
 }
 
@@ -1442,7 +1442,7 @@ struct PopoverRootView: View {
     private var headerBar: some View {
         HStack(spacing: 9) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: store.dashboard?.hasLowQuota == true
@@ -1452,26 +1452,26 @@ struct PopoverRootView: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: 26, height: 26)
+                    .frame(width: 30, height: 30)
                 Image(systemName: store.dashboard?.hasLowQuota == true ? "exclamationmark" : "bolt.fill")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundColor(.white)
             }
 
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: 1.5) {
+                HStack(spacing: 6) {
                     Text("sagy")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                     Text("v\(appVersionString)")
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                         .foregroundColor(.secondary)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
                         .background(Color.primary.opacity(0.06))
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
                 Text("多账号切换 & 额度监控")
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 11))
                     .foregroundColor(.secondary)
             }
 
@@ -1555,10 +1555,10 @@ struct PopoverRootView: View {
     }
 
     private var agentsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Text("已安装 \(store.visibleAgents.count)")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.secondary)
                 Spacer()
                 if let toggleHK = store.appConfig?.hotkeys?.togglePanel, !toggleHK.isEmpty {
@@ -1596,7 +1596,7 @@ struct PopoverRootView: View {
         HStack(spacing: 8) {
             Circle()
                 .fill(store.dashboard?.hasLowQuota == true ? SagyTheme.warn : SagyTheme.ok)
-                .frame(width: 6, height: 6)
+                .frame(width: 7, height: 7)
             Text(
                 store.isSwitching
                     ? "正在切换..."
@@ -1604,33 +1604,33 @@ struct PopoverRootView: View {
                         ? "额度预警"
                         : "运行正常"
             )
-            .font(.system(size: 10))
+            .font(.system(size: 11.5))
             .foregroundColor(.secondary)
 
             Spacer()
 
             if let gen = store.dashboard?.generatedAt {
                 Text(shortTime(gen))
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(.secondary.opacity(0.85))
             }
 
             Button {
                 store.openConfigFolder()
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 3.5) {
                     Image(systemName: "folder")
-                        .font(.system(size: 9))
+                        .font(.system(size: 10.5))
                     Text("配置")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11.5))
                 }
                 .foregroundColor(.secondary)
             }
             .buttonStyle(.plain)
             .help("打开 ~/.config/sagy")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7.5)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8.5)
     }
 
     private func shortTime(_ iso: String) -> String {
@@ -1658,17 +1658,17 @@ struct QuotaCellView: View {
 
     var body: some View {
         let tint = remaining.map { SagyTheme.colorForRemaining($0) } ?? .secondary
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(friendlyWindowLabel(win.label))
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundColor(dimmed ? .secondary : .primary.opacity(0.85))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(dimmed ? .secondary : .primary.opacity(0.88))
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 if let rem = remaining {
                     Text("剩余 \(String(format: "%.0f%%", rem))")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(dimmed ? tint.opacity(0.7) : tint)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(dimmed ? tint.opacity(0.75) : tint)
                         .lineLimit(1)
                 }
             }
@@ -1677,43 +1677,43 @@ struct QuotaCellView: View {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.primary.opacity(0.08))
+                            .fill(Color.primary.opacity(0.09))
                         Capsule()
                             .fill(dimmed ? tint.opacity(0.55) : tint)
                             .frame(width: rem <= 0 ? 0 : max(4, geo.size.width * CGFloat(rem / 100.0)))
                     }
                 }
-                .frame(height: 3.5)
+                .frame(height: 4.5)
             }
 
             HStack(spacing: 4) {
                 if let resetText = win.resetsInText, !resetText.isEmpty {
                     Text("↻ \(resetText)")
-                        .font(.system(size: 8.5, design: .monospaced))
-                        .foregroundColor(.secondary.opacity(0.8))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.secondary.opacity(0.82))
                         .lineLimit(1)
                 } else {
                     Text(" ")
-                        .font(.system(size: 8.5))
+                        .font(.system(size: 10))
                 }
                 Spacer(minLength: 0)
                 if win.source != "exact" {
                     Text(win.source == "estimated" ? "推算" : win.source == "configured" ? "周期" : "未知")
-                        .font(.system(size: 8, weight: .medium))
+                        .font(.system(size: 9.5, weight: .medium))
                         .foregroundColor(win.source == "estimated" ? SagyTheme.warn : SagyTheme.accentBlue)
-                        .padding(.horizontal, 3.5)
+                        .padding(.horizontal, 4)
                         .padding(.vertical, 0.5)
                         .background(
                             (win.source == "estimated" ? SagyTheme.warn : SagyTheme.accentBlue).opacity(0.14)
                         )
-                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
                 }
             }
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5.5)
-        .background(Color.primary.opacity(dimmed ? 0.018 : 0.032))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6.5)
+        .background(Color.primary.opacity(dimmed ? 0.02 : 0.036))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -1743,32 +1743,32 @@ struct UsageKpiStrip: View {
                 ForEach(Array(cols.enumerated()), id: \.offset) { idx, item in
                     if idx > 0 {
                         Rectangle()
-                            .fill(Color.primary.opacity(0.07))
-                            .frame(width: 0.75, height: 24)
+                            .fill(Color.primary.opacity(0.08))
+                            .frame(width: 0.75, height: 28)
                     }
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
                             Text(item.label)
-                                .font(.system(size: 8.5, weight: .medium))
+                                .font(.system(size: 10, weight: .medium))
                                 .foregroundColor(.secondary)
                             if !item.sub.isEmpty {
                                 Text(item.sub)
-                                    .font(.system(size: 8.5, design: .monospaced))
-                                    .foregroundColor(.secondary.opacity(0.72))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundColor(.secondary.opacity(0.75))
                             }
                         }
                         Text(item.value)
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .foregroundColor(.primary.opacity(0.92))
+                            .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(.primary.opacity(0.94))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, idx == 0 ? 2 : 8)
+                    .padding(.horizontal, idx == 0 ? 3 : 9)
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.025))
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .padding(.vertical, 7)
+            .background(Color.primary.opacity(0.028))
+            .clipShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
         }
     }
 
@@ -1793,33 +1793,33 @@ struct MiniTrendChart: View {
         let maxVal = max(1.0, points.map { Double($0.totalTokens > 0 ? $0.totalTokens : $0.turns) }.max() ?? 1.0)
         HStack(alignment: .center, spacing: 8) {
             Text("7d 趋势")
-                .font(.system(size: 8.5, weight: .medium))
-                .foregroundColor(.secondary.opacity(0.75))
-                .frame(width: 34, alignment: .leading)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.secondary.opacity(0.78))
+                .frame(width: 42, alignment: .leading)
 
             HStack(alignment: .bottom, spacing: 6) {
                 ForEach(Array(points.enumerated()), id: \.element.id) { idx, pt in
                     let isToday = idx == points.count - 1
                     let rawVal = Double(pt.totalTokens > 0 ? pt.totalTokens : pt.turns)
-                    let height: CGFloat = rawVal <= 0 ? 3 : max(5, CGFloat(rawVal / maxVal) * 20.0)
-                    VStack(spacing: 2) {
+                    let height: CGFloat = rawVal <= 0 ? 3.5 : max(5.5, CGFloat(rawVal / maxVal) * 22.0)
+                    VStack(spacing: 2.5) {
                         ZStack(alignment: .bottom) {
                             Capsule()
                                 .fill(Color.primary.opacity(0.05))
-                                .frame(width: 8, height: 20)
+                                .frame(width: 9, height: 22)
                             Capsule()
                                 .fill(
                                     rawVal <= 0
-                                        ? Color.primary.opacity(0.10)
+                                        ? Color.primary.opacity(0.11)
                                         : isToday
                                             ? SagyTheme.accentBlue
                                             : SagyTheme.accentBlue.opacity(0.45)
                                 )
-                                .frame(width: 8, height: height)
+                                .frame(width: 9, height: height)
                         }
                         Text(String(pt.date.suffix(2)))
-                            .font(.system(size: 7.5, design: .monospaced))
-                            .foregroundColor(isToday ? .primary.opacity(0.8) : .secondary.opacity(0.65))
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundColor(isToday ? .primary.opacity(0.85) : .secondary.opacity(0.7))
                     }
                     .frame(maxWidth: .infinity)
                     .help("\(pt.date): \(pt.totalTokens > 0 ? "\(pt.totalTokens) tok" : "\(pt.turns) 轮")")
@@ -1900,41 +1900,41 @@ struct AgentRowCard: View {
     }
 
     private var cardHeader: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Button {
                 store.toggleAgentCollapsed(agent.id)
             } label: {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundColor(.secondary)
-                    .frame(width: 12, height: 14)
+                    .frame(width: 14, height: 16)
             }
             .buttonStyle(.plain)
 
             Circle()
                 .fill(agent.installed ? SagyTheme.ok : Color.gray.opacity(0.35))
-                .frame(width: 6.5, height: 6.5)
+                .frame(width: 7.5, height: 7.5)
 
             Text(agent.name)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .lineLimit(1)
 
             if isCollapsed, let active = profileList.first(where: { $0.isActive }) {
                 Text(active.alias)
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundColor(SagyTheme.accentBlue)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(SagyTheme.accentBlue.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(SagyTheme.accentBlue.opacity(0.13))
+                    .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
             }
 
             Spacer(minLength: 4)
 
             if !surfaceSummary.isEmpty {
                 Text(surfaceSummary)
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundColor(.secondary.opacity(0.75))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(.secondary.opacity(0.78))
             }
 
             if profileList.count >= 2 {
@@ -1942,11 +1942,11 @@ struct AgentRowCard: View {
                     store.toggleNext(agentId: agent.id)
                 } label: {
                     Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(SagyTheme.accentBlue)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 24, height: 24)
                         .background(SagyTheme.accentBlue.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("切换到下一个账号")
@@ -1977,11 +1977,11 @@ struct AgentRowCard: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(.secondary)
-                    .frame(width: 20, height: 20)
-                    .background(Color.primary.opacity(0.04))
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .frame(width: 24, height: 24)
+                    .background(Color.primary.opacity(0.045))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -1995,44 +1995,44 @@ struct AgentRowCard: View {
                 store.switchTo(agentId: agent.id, alias: profile.alias)
             }
         } label: {
-            VStack(alignment: .leading, spacing: 5.5) {
-                HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: 6.5) {
+                HStack(spacing: 6) {
                     Circle()
                         .fill(profile.isActive ? SagyTheme.ok : Color.secondary.opacity(0.3))
-                        .frame(width: 6, height: 6)
+                        .frame(width: 7, height: 7)
                     Text(profile.alias)
-                        .font(.system(size: 11, weight: profile.isActive ? .semibold : .medium))
+                        .font(.system(size: 12.5, weight: profile.isActive ? .semibold : .medium))
                         .foregroundColor(profile.isActive ? .primary : .secondary)
                         .lineLimit(1)
                     if profile.isActive {
                         Text("当前")
-                            .font(.system(size: 8.5, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundColor(SagyTheme.ok)
-                            .padding(.horizontal, 4.5)
+                            .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(SagyTheme.ok.opacity(0.14))
-                            .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                     if let note = profile.note, !note.isEmpty {
                         Text(note)
-                            .font(.system(size: 8.5, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundColor(.secondary)
-                            .padding(.horizontal, 4)
+                            .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.primary.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                     Spacer(minLength: 4)
                     if let email = profile.email, !email.isEmpty {
                         Text(email)
-                            .font(.system(size: 9))
-                            .foregroundColor(.secondary.opacity(0.8))
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.secondary.opacity(0.82))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     } else if !profile.isActive {
                         Text("点击切换")
-                            .font(.system(size: 8.5))
-                            .foregroundColor(.secondary.opacity(0.65))
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary.opacity(0.68))
                     }
                 }
 
@@ -2040,7 +2040,7 @@ struct AgentRowCard: View {
                     windowsGrid(profile.windows, dimmed: !profile.isActive)
                 }
             }
-            .padding(7.5)
+            .padding(8.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 profile.isActive
@@ -2083,10 +2083,10 @@ struct AgentRowCard: View {
         } else {
             LazyVGrid(
                 columns: [
-                    GridItem(.flexible(minimum: 100), spacing: 5),
-                    GridItem(.flexible(minimum: 100), spacing: 5),
+                    GridItem(.flexible(minimum: 110), spacing: 6),
+                    GridItem(.flexible(minimum: 110), spacing: 6),
                 ],
-                spacing: 5
+                spacing: 6
             ) {
                 ForEach(windows) { win in
                     QuotaCellView(win: win, dimmed: dimmed)
@@ -2096,35 +2096,35 @@ struct AgentRowCard: View {
     }
 
     private var unconfiguredBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Text("尚未保存账号快照")
-                .font(.system(size: 9.5))
-                .foregroundColor(.secondary.opacity(0.8))
+                .font(.system(size: 11))
+                .foregroundColor(.secondary.opacity(0.85))
             Spacer()
             Button("保存当前") {
                 store.openSaveCurrentSheet(agentId: agent.id)
             }
-            .font(.system(size: 9.5, weight: .medium))
-            .foregroundColor(.primary.opacity(0.85))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Color.primary.opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .font(.system(size: 11, weight: .medium))
+            .foregroundColor(.primary.opacity(0.9))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.065))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .buttonStyle(.plain)
 
             Button("+ 添加") {
                 store.openAddNewSheet(agentId: agent.id)
             }
-            .font(.system(size: 9.5, weight: .medium))
+            .font(.system(size: 11, weight: .medium))
             .foregroundColor(SagyTheme.accentBlue)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(SagyTheme.accentBlue.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(SagyTheme.accentBlue.opacity(0.13))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .buttonStyle(.plain)
             .disabled(store.isSwitching || store.isAddingAccount)
         }
-        .padding(.top, 1)
+        .padding(.top, 2)
     }
 }
 
@@ -2139,21 +2139,21 @@ struct SettingsView: View {
                 Button {
                     store.showingSettings = false
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 3.5) {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                         Text("返回")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12.5))
                     }
                     .foregroundColor(.secondary)
                 }
                 .buttonStyle(.plain)
                 Spacer()
                 Text("设置")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
                 Text("v\(appVersionString)")
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: 10.5, design: .monospaced))
                     .foregroundColor(.secondary)
             }
             .padding(.horizontal, 12)
@@ -2202,7 +2202,7 @@ struct SettingsView: View {
                     get: { store.launchAtLogin },
                     set: { store.setLaunchAtLogin($0) }
                 )) {
-                    Text("开机自启").font(.system(size: 11))
+                    Text("开机自启").font(.system(size: 12.5))
                 }
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
@@ -2211,7 +2211,7 @@ struct SettingsView: View {
                     get: { store.appConfig?.notifications ?? true },
                     set: { store.setNotifications($0) }
                 )) {
-                    Text("切换与预警时发送系统通知").font(.system(size: 11))
+                    Text("切换与预警时发送系统通知").font(.system(size: 12.5))
                 }
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
@@ -2220,13 +2220,13 @@ struct SettingsView: View {
                     get: { store.appConfig?.quotaAlertsEnabled ?? true },
                     set: { store.setQuotaAlertsEnabled($0) }
                 )) {
-                    Text("低额度预警 & 恢复提醒").font(.system(size: 11))
+                    Text("低额度预警 & 恢复提醒").font(.system(size: 12.5))
                 }
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
 
                 HStack {
-                    Text("预警阈值").font(.system(size: 11))
+                    Text("预警阈值").font(.system(size: 12.5))
                     Spacer()
                     Picker("", selection: Binding(
                         get: { store.appConfig?.lowQuotaAlertPercent ?? 15 },
@@ -2243,7 +2243,7 @@ struct SettingsView: View {
                 }
 
                 HStack {
-                    Text("自动刷新间隔").font(.system(size: 11))
+                    Text("自动刷新间隔").font(.system(size: 12.5))
                     Spacer()
                     Picker("", selection: Binding(
                         get: { store.appConfig?.refreshIntervalSeconds ?? 60 },
@@ -2260,7 +2260,7 @@ struct SettingsView: View {
                 }
 
                 HStack {
-                    Text("配置文件目录").font(.system(size: 11))
+                    Text("配置文件目录").font(.system(size: 12.5))
                     Spacer()
                     Button("打开") { store.openConfigFolder() }
                         .controlSize(.small)
@@ -2269,7 +2269,7 @@ struct SettingsView: View {
 
             settingsGroup("全局快捷键") {
                 HStack {
-                    Text("唤起/隐藏面板").font(.system(size: 11))
+                    Text("唤起/隐藏面板").font(.system(size: 12.5))
                     Spacer()
                     Picker("", selection: Binding(
                         get: { store.appConfig?.hotkeys?.togglePanel ?? "ctrl+opt+s" },
@@ -2286,7 +2286,7 @@ struct SettingsView: View {
                 }
 
                 HStack {
-                    Text("切 AGY 下一号").font(.system(size: 11))
+                    Text("切 AGY 下一号").font(.system(size: 12.5))
                     Spacer()
                     Picker("", selection: Binding(
                         get: { store.appConfig?.hotkeys?.switchAntigravity ?? "ctrl+opt+a" },
@@ -2306,9 +2306,9 @@ struct SettingsView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Claude Code 官方配额 Hook")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12.5))
                         Text("自动合并 ~/.claude/settings.json")
-                            .font(.system(size: 9.5))
+                            .font(.system(size: 10.5))
                             .foregroundColor(.secondary)
                     }
                     Spacer()
@@ -2336,7 +2336,7 @@ struct SettingsView: View {
                                 get: { !(store.appConfig?.hiddenAgentIds ?? []).contains(agent.id) },
                                 set: { store.setAgentHidden(agent.id, hidden: !$0) }
                             )) {
-                                Text(agent.name).font(.system(size: 11))
+                                Text(agent.name).font(.system(size: 12.5))
                             }
                             .toggleStyle(.checkbox)
                             .controlSize(.small)
@@ -2374,7 +2374,7 @@ struct SettingsView: View {
             }
 
             Text("凭证快照保存于 macOS Keychain；全局快捷键通过 Carbon 注册，无需辅助功能权限。")
-                .font(.system(size: 9.5))
+                .font(.system(size: 10.5))
                 .foregroundColor(.secondary.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 2)
@@ -2382,13 +2382,13 @@ struct SettingsView: View {
     }
 
     private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             Text(title)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.secondary)
             content()
         }
-        .padding(10)
+        .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SagyTheme.surface)
         .overlay(
@@ -2421,9 +2421,9 @@ struct SettingsView: View {
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(agent.name)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                 Text(agent.id)
-                    .font(.system(size: 9, design: .monospaced))
+                    .font(.system(size: 10.5, design: .monospaced))
                     .foregroundColor(.secondary.opacity(0.75))
                 Spacer()
                 if let prev = agent.previousAlias, !prev.isEmpty {
@@ -2455,25 +2455,25 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {
                                 Text(profile.alias)
-                                    .font(.system(size: 11, weight: profile.isActive ? .semibold : .regular))
+                                    .font(.system(size: 12.5, weight: profile.isActive ? .semibold : .regular))
                                 if profile.isActive {
                                     Text("当前")
-                                        .font(.system(size: 8.5, weight: .medium))
+                                        .font(.system(size: 10, weight: .medium))
                                         .foregroundColor(SagyTheme.ok)
-                                        .padding(.horizontal, 4)
+                                        .padding(.horizontal, 5)
                                         .padding(.vertical, 0.5)
                                         .background(SagyTheme.ok.opacity(0.14))
-                                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                        .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
                                 }
                                 if let note = profile.note, !note.isEmpty {
                                     Text(note)
-                                        .font(.system(size: 8.5))
+                                        .font(.system(size: 10))
                                         .foregroundColor(.secondary)
                                 }
                             }
                             if let email = profile.email, !email.isEmpty {
                                 Text(email)
-                                    .font(.system(size: 9))
+                                    .font(.system(size: 10.5))
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                             }
