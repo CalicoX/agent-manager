@@ -21,7 +21,9 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build and sign Agent Manager.app
+      - name: Build and sign universal Agent Manager.app
+        env:
+          ARCH: universal
         run: npm run build:app
 
       - name: Package Agent-Manager-macos.zip

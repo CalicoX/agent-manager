@@ -176,3 +176,62 @@ export function renderUsageDashboard(dashboard: UsageDashboard, showAll = false)
 
   return lines.join("\n").trimEnd();
 }
+
+function escapeCsvCell(value: string | number | boolean | undefined | null): string {
+  if (value === undefined || value === null) return "";
+  const str = String(value);
+  if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+    return `"${str.replaceAll('"', '""')}"`;
+  }
+  return str;
+}
+
+export function renderUsageCsv(dashboard: UsageDashboard, showAll = false): string {
+  const header = [
+    "agent_id",
+    "name",
+    "installed",
+    "account",
+    "auth_status",
+    "tokens_5h",
+    "cost_5h_usd",
+    "tokens_today",
+    "cost_today_usd",
+    "tokens_7d",
+    "cost_7d_usd",
+    "min_remaining_percent",
+    "next_reset_at",
+    "last_activity_at",
+  ];
+  const rows = [header.join(",")];
+  const targets = showAll ? dashboard.agents : dashboard.agents.filter((a) => a.installed);
+  for (const agent of targets) {
+    const exactWindows = agent.windows.filter((w) => typeof w.remainingPercent === "number");
+    const minRemaining =
+      exactWindows.length > 0
+        ? Math.min(...exactWindows.map((w) => w.remainingPercent as number))
+        : "";
+    const nextReset = agent.windows.find((w) => w.resetsAt)?.resetsAt ?? "";
+    rows.push(
+      [
+        agent.id,
+        agent.name,
+        agent.installed,
+        agent.accountLabel ?? "",
+        agent.authStatus ?? "",
+        agent.usage.last5h?.totalTokens ?? "",
+        agent.usage.last5h?.estimatedCostUsd ?? "",
+        agent.usage.today?.totalTokens ?? "",
+        agent.usage.today?.estimatedCostUsd ?? "",
+        agent.usage.last7d?.totalTokens ?? "",
+        agent.usage.last7d?.estimatedCostUsd ?? "",
+        minRemaining,
+        nextReset,
+        agent.lastActivityAt ?? "",
+      ]
+        .map(escapeCsvCell)
+        .join(","),
+    );
+  }
+  return rows.join("\n");
+}

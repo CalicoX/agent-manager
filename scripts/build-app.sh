@@ -9,22 +9,38 @@ CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
 CACHE_DIR="/tmp/agent-manager-swift-cache"
+SOURCES_DIR="$ROOT_DIR/integrations/menubar/Sources"
+
+# Single source of truth for version: package.json
+APP_VERSION="$(node -p "require('$ROOT_DIR/package.json').version")"
+BUILD_VERSION="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)"
+ARCH_MODE="${ARCH:-native}"
 
 rm -rf "$APP_DIR" "$ROOT_DIR/dist/Sagy.app"
 mkdir -p "$MACOS_DIR" "$RES_DIR/agent-manager-core" "$CACHE_DIR"
 
-echo "1/4 编译 SwiftUI 状态栏下拉面板..."
-swiftc \
-  -O \
-  -module-cache-path "$CACHE_DIR" \
-  "$ROOT_DIR/integrations/menubar/AgentManagerMenuBar.swift" \
-  -o "$MACOS_DIR/$EXEC_NAME" \
-  -framework Cocoa \
-  -framework SwiftUI \
-  -framework Carbon
+SWIFT_FILES=("$SOURCES_DIR"/*.swift)
+
+echo "1/4 编译 SwiftUI 状态栏下拉面板 (v${APP_VERSION}, arch=${ARCH_MODE})..."
+if [ "$ARCH_MODE" = "universal" ]; then
+  TMP_ARM="$CACHE_DIR/${EXEC_NAME}-arm64"
+  TMP_X64="$CACHE_DIR/${EXEC_NAME}-x86_64"
+  swiftc -O -target arm64-apple-macos13.0 -module-cache-path "$CACHE_DIR" \
+    "${SWIFT_FILES[@]}" -o "$TMP_ARM" \
+    -framework Cocoa -framework SwiftUI -framework Carbon
+  swiftc -O -target x86_64-apple-macos13.0 -module-cache-path "$CACHE_DIR" \
+    "${SWIFT_FILES[@]}" -o "$TMP_X64" \
+    -framework Cocoa -framework SwiftUI -framework Carbon
+  lipo -create "$TMP_ARM" "$TMP_X64" -output "$MACOS_DIR/$EXEC_NAME"
+  rm -f "$TMP_ARM" "$TMP_X64"
+else
+  swiftc -O -module-cache-path "$CACHE_DIR" \
+    "${SWIFT_FILES[@]}" -o "$MACOS_DIR/$EXEC_NAME" \
+    -framework Cocoa -framework SwiftUI -framework Carbon
+fi
 
 echo "2/4 写入 Info.plist、应用图标与内嵌核心..."
-cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
+cat > "$CONTENTS_DIR/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -46,9 +62,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.5.2</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>21</string>
+  <string>${BUILD_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>
@@ -59,7 +75,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
 </plist>
 EOF
 
-# Copy custom Nano Banana app icon (.icns for Finder/Spotlight + 128px PNG for popover header)
+# Copy custom app icon (.icns for Finder/Spotlight + 128px PNG for popover header)
 if [ -f "$ROOT_DIR/integrations/menubar/AppIcon.icns" ]; then
   cp "$ROOT_DIR/integrations/menubar/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 fi
@@ -84,5 +100,5 @@ EOF
 echo "3/4 执行本地签名 (ad-hoc codesign)..."
 codesign --force --deep --sign - "$APP_DIR"
 
-echo "4/4 构建完成: $APP_DIR"
+echo "4/4 构建完成: $APP_DIR (v${APP_VERSION} build ${BUILD_VERSION})"
 echo "启动方式: pkill -x AgentManager || true; open \"$APP_DIR\""

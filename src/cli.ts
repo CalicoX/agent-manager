@@ -13,7 +13,7 @@ import {
   type AgentAccountAdapter,
 } from "./agents/account-adapters.ts";
 import { disableClaudeHook, enableClaudeHook, getClaudeHookStatus } from "./agents/claude-hook.ts";
-import { evaluateQuotaAlerts } from "./agents/quota-alerts.ts";
+import { evaluateQuotaAlerts, findBestSwitchTarget } from "./agents/quota-alerts.ts";
 import { buildMacSearchPathDirs, createDefaultScanEnv, scanAllAgents } from "./agents/scanner.ts";
 import {
   createDefaultConfig,
@@ -23,7 +23,7 @@ import {
   loadConfig,
   saveConfig,
 } from "./config.ts";
-import { renderUsageDashboard } from "./format.ts";
+import { renderUsageCsv, renderUsageDashboard } from "./format.ts";
 import { AccountSwitcher } from "./switcher.ts";
 
 interface ParsedArgs {
@@ -32,7 +32,7 @@ interface ParsedArgs {
   flags: Record<string, string | boolean>;
 }
 
-const VALUE_FLAGS = new Set(["email", "note", "agent"]);
+const VALUE_FLAGS = new Set(["email", "note", "agent", "export", "format"]);
 
 function parseArgs(argv: string[]): ParsedArgs {
   const positionals: string[] = [];
@@ -83,21 +83,23 @@ function printHelp(): void {
 用法:
   agent-manager                  在已保存账号间一键互切（默认 Antigravity）
   amgr toggle [选项]             强制执行一键互切（自动同步 CLI + Desktop）
-  amgr switch <别名 | ->         切换到指定账号（- 表示切回上一个账号）
-  amgr use <别名 | ->            switch 的别名
+  amgr switch <别名 | - | best>  切换到指定账号（- 切回上一个，best 智能切到最充裕账号）
+  amgr use <别名 | - | best>     switch 的别名
   amgr save <别名> [选项]        保存当前已登录的账号快照到 macOS Keychain
   amgr add <别名> [选项]         尝试注销并登录新账号（仅部分 Agent 支持自动登录）
   amgr list / status [--json]    查看已保存的账号及当前生效状态
   amgr edit <别名> [选项]        编辑账号邮箱/备注（不修改凭证）
-  amgr usage [--all] [--json]    扫描本机所有 AI Agent 软件并统计用量与重置倒计时
+  amgr usage [--all] [--json] [--export csv|json]
+                                 扫描本机所有 AI Agent 软件并统计用量、趋势与重置倒计时
   amgr agents [--all] [--json]   usage 的别名
+  amgr alerts snooze <分钟|off>  临时静音低额度通知提醒（如 60、240、off）
   amgr hook claude <cmd>         管理 Claude Code statusLine 钩子（status / enable / disable）
   amgr remove <别名>             删除已保存的账号快照
   amgr rollback                  回滚到上一次切换前的凭证状态
   amgr config get [--json]       查看配置
   amgr config set <key> <value>  修改配置（notifications / refresh-interval / hidden-agents /
                                  agent-order / collapsed-agents / quota-alerts / low-quota-alert /
-                                 hotkey-toggle / hotkey-switch）
+                                 alert-snooze / hotkey-toggle / hotkey-switch）
   amgr init                      生成默认配置文件 (~/.config/agent-manager/config.json)
   amgr doctor                    检查环境、适配器与各 Agent 账号状态
 
@@ -207,9 +209,25 @@ async function run(): Promise<void> {
     case "switch":
     case "use": {
       const agentId = resolveAgentId(flags);
-      const target = positionals[0];
+      let target = flags.best ? "best" : positionals[0];
       if (!target) {
-        throw new Error("请指定目标账号别名，例如: sagy switch work 或 sagy switch -");
+        throw new Error("请指定目标账号别名，例如: amgr switch work、amgr switch - 或 amgr switch best");
+      }
+      if (target === "best" || target === "smart") {
+        const scanEnv = createDefaultScanEnv(runtime.config, {
+          sagyDir: runtime.sagyDir,
+          checkLiveCliAuth: false,
+          checkLiveQuota: true,
+        });
+        const dashboard = scanAllAgents(scanEnv);
+        const report = dashboard.agents.find((a) => a.id === agentId);
+        const best = report ? findBestSwitchTarget(report) : null;
+        if (!best) {
+          throw new Error(
+            `${agentId} 当前没有可对比实测额度的其他账号，请改用 \`amgr toggle --agent ${agentId}\` 轮切。`,
+          );
+        }
+        target = best.alias;
       }
       const res = await runtime.switcherFor(agentId).switchTo({
         targetAlias: target,
@@ -449,19 +467,61 @@ async function run(): Promise<void> {
           nowMs: scanEnv.nowMs,
         });
         dashboard.hasLowQuota = evalRes.hasLowQuota;
+        dashboard.alertsSnoozedUntil = evalRes.snoozedUntil;
         dashboard.alerts = evalRes.alerts;
-        if (runtime.config.notifications) {
+        if (runtime.config.notifications && !evalRes.snoozedUntil) {
           for (const alert of evalRes.newAlerts) {
             sendMacNotification(alert.title, alert.message);
           }
         }
       }
-      if (asJson) {
+      const exportFmt =
+        typeof flags.export === "string"
+          ? flags.export.toLowerCase()
+          : typeof flags.format === "string"
+            ? flags.format.toLowerCase()
+            : "";
+      if (exportFmt === "csv") {
+        console.log(renderUsageCsv(dashboard, Boolean(flags.all)));
+        return;
+      }
+      if (asJson || exportFmt === "json") {
         console.log(JSON.stringify(dashboard, null, 2));
         return;
       }
       console.log(renderUsageDashboard(dashboard, Boolean(flags.all)));
       return;
+    }
+
+    case "alerts": {
+      const sub = positionals[0];
+      if (sub === "snooze") {
+        const raw = (positionals[1] ?? "60").trim().toLowerCase();
+        if (raw === "off" || raw === "0" || raw === "none" || raw === "clear") {
+          delete runtime.config.alertSnoozeUntil;
+          saveConfig(runtime.config, runtime.sagyDir);
+          if (asJson) {
+            console.log(JSON.stringify({ snoozedUntil: null }, null, 2));
+          } else {
+            console.log("✔ 已取消低额度预警静音");
+          }
+          return;
+        }
+        const mins = Number(raw);
+        if (!Number.isFinite(mins) || mins < 1 || mins > 7 * 24 * 60) {
+          throw new Error("静音时长需为 1~10080 分钟，或使用 off 取消。");
+        }
+        const until = new Date(Date.now() + Math.round(mins) * 60_000).toISOString();
+        runtime.config.alertSnoozeUntil = until;
+        saveConfig(runtime.config, runtime.sagyDir);
+        if (asJson) {
+          console.log(JSON.stringify({ snoozedUntil: until }, null, 2));
+        } else {
+          console.log(`✔ 低额度通知已静音至 ${new Date(until).toLocaleString()}`);
+        }
+        return;
+      }
+      throw new Error(`未知 alerts 子命令 "${sub ?? ""}"。支持: snooze <分钟|off>`);
     }
 
     case "hook": {
@@ -599,6 +659,26 @@ async function run(): Promise<void> {
             runtime.config.lowQuotaAlertPercent = Math.round(n);
             break;
           }
+          case "alert-snooze":
+          case "alert-snooze-until": {
+            const raw = (value ?? "").trim().toLowerCase();
+            if (!raw || raw === "off" || raw === "none" || raw === "0") {
+              delete runtime.config.alertSnoozeUntil;
+            } else if (/^\d+$/.test(raw)) {
+              const mins = Number(raw);
+              if (mins < 1 || mins > 7 * 24 * 60) {
+                throw new Error("alert-snooze 分钟数需在 1~10080 之间，或使用 off。");
+              }
+              runtime.config.alertSnoozeUntil = new Date(Date.now() + mins * 60_000).toISOString();
+            } else {
+              const parsed = Date.parse(value);
+              if (!Number.isFinite(parsed)) {
+                throw new Error("alert-snooze 需为分钟数、ISO 时间戳或 off。");
+              }
+              runtime.config.alertSnoozeUntil = new Date(parsed).toISOString();
+            }
+            break;
+          }
           case "hotkey-toggle":
             runtime.config.hotkeys = {
               ...runtime.config.hotkeys,
@@ -614,7 +694,7 @@ async function run(): Promise<void> {
             break;
           default:
             throw new Error(
-              `未知配置项 "${key}"。支持: notifications, refresh-interval, hidden-agents, agent-order, collapsed-agents, quota-alerts, low-quota-alert, hotkey-toggle, hotkey-switch`,
+              `未知配置项 "${key}"。支持: notifications, refresh-interval, hidden-agents, agent-order, collapsed-agents, quota-alerts, low-quota-alert, alert-snooze, hotkey-toggle, hotkey-switch`,
             );
         }
         saveConfig(runtime.config, runtime.sagyDir);

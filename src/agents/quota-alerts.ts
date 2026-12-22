@@ -70,10 +70,45 @@ function findSuggestedAlias(
   return bestAlias;
 }
 
+export function findBestSwitchTarget(
+  agent: AgentUsageReport,
+): { alias: string; remainingPercent: number; windowLabel?: string } | null {
+  const profiles = agent.profiles ?? agent.accountQuotas ?? [];
+  let best: { alias: string; remainingPercent: number; windowLabel?: string } | null = null;
+
+  for (const profile of profiles) {
+    if (profile.isActive) continue;
+    const exactWindows = profile.windows.filter((w) => w.source === "exact");
+    if (exactWindows.length === 0) continue;
+    let minRem = Infinity;
+    let bottleneckLabel: string | undefined;
+    for (const win of exactWindows) {
+      const rem = getRemainingPercent(win);
+      if (typeof rem === "number" && rem < minRem) {
+        minRem = rem;
+        bottleneckLabel = win.label;
+      }
+    }
+    if (Number.isFinite(minRem) && (!best || minRem > best.remainingPercent)) {
+      best = { alias: profile.alias, remainingPercent: minRem, windowLabel: bottleneckLabel };
+    }
+  }
+  return best;
+}
+
 export interface EvaluateAlertsResult {
   hasLowQuota: boolean;
+  snoozedUntil: string | null;
   alerts: QuotaAlert[];
   newAlerts: QuotaAlert[];
+}
+
+export function getActiveSnoozeUntil(config: SagyConfig, nowMs = Date.now()): string | null {
+  const raw = config.alertSnoozeUntil;
+  if (!raw) return null;
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed) || parsed <= nowMs) return null;
+  return new Date(parsed).toISOString();
 }
 
 export function evaluateQuotaAlerts(
@@ -84,7 +119,9 @@ export function evaluateQuotaAlerts(
 ): EvaluateAlertsResult {
   const threshold = Math.max(5, Math.min(80, config.lowQuotaAlertPercent ?? 15));
   const persist = options?.persist ?? false;
-  const nowIso = new Date(options?.nowMs ?? Date.now()).toISOString();
+  const nowMs = options?.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const snoozedUntil = getActiveSnoozeUntil(config, nowMs);
 
   const state = loadAlertsState(sagyDir);
   const alerts: QuotaAlert[] = [];
@@ -184,5 +221,10 @@ export function evaluateQuotaAlerts(
     saveAlertsState(sagyDir, state);
   }
 
-  return { hasLowQuota, alerts, newAlerts };
+  return {
+    hasLowQuota,
+    snoozedUntil,
+    alerts,
+    newAlerts: snoozedUntil ? [] : newAlerts,
+  };
 }

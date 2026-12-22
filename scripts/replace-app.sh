@@ -30,5 +30,6 @@ elif [ -f "$PLIST" ]; then
   rm -f "$LEGACY_PLIST" 2>/dev/null || true
 fi
 
+APP_VERSION="$(node -p "require('$ROOT_DIR/package.json').version" 2>/dev/null || echo unknown)"
 open "$APP_DST"
-echo "✔ 已替换为新版 /Applications/Agent Manager.app (v0.5.2) 并启动"
+echo "✔ 已替换为新版 /Applications/Agent Manager.app (v${APP_VERSION}) 并启动"

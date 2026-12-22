@@ -47,6 +47,7 @@ export interface SagyConfig {
   collapsedAgentIds?: string[];
   quotaAlertsEnabled?: boolean;
   lowQuotaAlertPercent?: number;
+  alertSnoozeUntil?: string;
   hotkeys?: HotkeyConfig;
   keychainSlots: KeychainSlotConfig[];
   desktop: DesktopConfig;
@@ -175,6 +176,7 @@ export interface AgentUsageReport {
     last7d?: TokenUsageStats;
   };
   dailyTrend?: DailyUsagePoint[];
+  dailyTrend30?: DailyUsagePoint[];
   windows: QuotaWindow[];
   supportsAutoLogin?: boolean;
   loginHint?: string;
@@ -194,6 +196,7 @@ export interface UsageDashboard {
   installedCount: number;
   totalScanned: number;
   hasLowQuota?: boolean;
+  alertsSnoozedUntil?: string | null;
   alerts?: QuotaAlert[];
   agents: AgentUsageReport[];
 }
