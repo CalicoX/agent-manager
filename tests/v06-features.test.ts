@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { evaluateQuotaAlerts, findBestSwitchTarget } from "../src/agents/quota-alerts.ts";
-import { scanAllAgents } from "../src/agents/scanner.ts";
+import { parseAgyUsageJsonOutput, scanAllAgents } from "../src/agents/scanner.ts";
 import { createDefaultConfig } from "../src/config.ts";
 import { renderUsageCsv } from "../src/format.ts";
 import type { AgentUsageReport } from "../src/types.ts";
@@ -198,4 +198,52 @@ test("CLI alerts snooze and config alert-snooze work cleanly", () => {
   } finally {
     fs.rmSync(sagyDir, { recursive: true, force: true });
   }
+});
+
+test("parseAgyUsageJsonOutput marks disabled 5h bucket as disabled instead of 100% remaining", () => {
+  const nowMs = Date.parse("2026-12-22T06:32:00Z");
+  const payload = JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Claude and GPT models",
+            description: "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+            buckets: [
+              {
+                id: "3p-weekly",
+                name: "Weekly Limit Remaining",
+                window: "weekly",
+                remaining_fraction: 0,
+                reset_time: "2026-12-26T02:39:14Z",
+              },
+              {
+                id: "3p-5h",
+                name: "Five Hour Limit Remaining",
+                description:
+                  "You have hit your weekly limit, the 5-hour limit does not currently apply.",
+                window: "5h",
+                disabled: true,
+                remaining_fraction: 1,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  const parsed = parseAgyUsageJsonOutput(payload, nowMs);
+  assert.ok(parsed);
+  const w5h = parsed.windows.find((w) => w.label.includes("5h"));
+  const w7d = parsed.windows.find((w) => w.label.includes("7d"));
+  assert.ok(w5h);
+  assert.ok(w7d);
+  assert.equal(w5h.disabled, true);
+  assert.equal(w5h.remainingPercent, undefined);
+  assert.equal(w5h.usedPercent, undefined);
+  assert.equal(w5h.resetsInText, "周额度已用尽");
+  assert.equal(w7d.remainingPercent, 0);
 });

@@ -14,6 +14,7 @@ struct QuotaWindow: Decodable, Identifiable {
     let resetsAt: String?
     let resetsInSeconds: Int?
     let resetsInText: String?
+    let disabled: Bool?
     let source: String
     let detail: String?
 

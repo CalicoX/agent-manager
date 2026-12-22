@@ -241,6 +241,8 @@ export interface CachedQuotaWindow {
   usedPercent?: number;
   resetsAt?: string;
   resetsInText?: string;
+  disabled?: boolean;
+  detail?: string;
 }
 
 export interface AccountCacheEntry {
@@ -260,6 +262,15 @@ export function hydrateCachedWindowsGeneric(
 ): QuotaWindow[] {
   if (!cachedWindows?.length) return [];
   return cachedWindows.map((w) => {
+    if (w.disabled) {
+      return {
+        label: w.label,
+        disabled: true,
+        resetsInText: w.resetsInText ?? "周额度已用尽",
+        detail: w.detail,
+        source: "exact" as const,
+      };
+    }
     const resetsAtMs = parseTimestampMs(w.resetsAt) ?? undefined;
     if (resetsAtMs !== undefined && resetsAtMs <= nowMs) {
       return {
@@ -314,6 +325,8 @@ export function saveAccountTelemetryWindows(
       usedPercent: w.usedPercent,
       resetsAt: w.resetsAt,
       resetsInText: w.resetsInText,
+      disabled: w.disabled,
+      detail: w.detail,
     })),
   };
   writeTelemetryJson(sagyDir, `${agentId}-accounts`, file);

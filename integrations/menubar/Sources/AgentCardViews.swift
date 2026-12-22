@@ -4,7 +4,12 @@ struct QuotaCellView: View {
     let win: QuotaWindow
     var dimmed: Bool = false
 
+    private var isDisabled: Bool {
+        win.disabled == true
+    }
+
     private var remaining: Double? {
+        if isDisabled { return nil }
         if let rem = win.remainingPercent { return min(100, max(0, rem)) }
         if let used = win.usedPercent { return min(100, max(0, 100 - used)) }
         return nil
@@ -16,10 +21,15 @@ struct QuotaCellView: View {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(friendlyWindowLabel(win.label))
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(dimmed ? .secondary : .primary.opacity(0.88))
+                    .foregroundColor(isDisabled || dimmed ? .secondary : .primary.opacity(0.88))
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                if let rem = remaining {
+                if isDisabled {
+                    Text("已禁用")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(.secondary.opacity(0.8))
+                        .lineLimit(1)
+                } else if let rem = remaining {
                     Text("剩余 \(String(format: "%.0f%%", rem))")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor(dimmed ? tint.opacity(0.75) : tint)
@@ -27,7 +37,11 @@ struct QuotaCellView: View {
                 }
             }
 
-            if let rem = remaining {
+            if isDisabled {
+                Capsule()
+                    .fill(Color.primary.opacity(0.06))
+                    .frame(height: 4.5)
+            } else if let rem = remaining {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule()
@@ -43,7 +57,12 @@ struct QuotaCellView: View {
             }
 
             HStack(spacing: 4) {
-                if let resetText = win.resetsInText, !resetText.isEmpty {
+                if isDisabled {
+                    Text(win.resetsInText ?? "周额度已用尽")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary.opacity(0.72))
+                        .lineLimit(1)
+                } else if let resetText = win.resetsInText, !resetText.isEmpty {
                     Text("↻ \(resetText)")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(.secondary.opacity(0.82))
@@ -68,8 +87,9 @@ struct QuotaCellView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6.5)
-        .background(Color.primary.opacity(dimmed ? 0.02 : 0.036))
+        .background(Color.primary.opacity(isDisabled || dimmed ? 0.02 : 0.036))
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .help(win.detail ?? "")
     }
 }
 

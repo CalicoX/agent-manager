@@ -87,6 +87,21 @@ export function parseAgyUsageJsonOutput(
 
   const extractBucket = (bucket: Record<string, unknown>, groupPrefix?: string): void => {
     const label = normalizeAgyBucketLabel(bucket, groupPrefix);
+    const description =
+      typeof bucket.description === "string" && bucket.description.trim()
+        ? bucket.description.trim()
+        : undefined;
+
+    if (bucket.disabled === true || String(bucket.status ?? "").toLowerCase() === "disabled") {
+      windows.push({
+        label,
+        disabled: true,
+        resetsInText: description?.toLowerCase().includes("weekly") ? "周额度已用尽" : "已禁用",
+        detail: description,
+        source: "exact",
+      });
+      return;
+    }
 
     const remFrac = bucket.remaining_fraction ?? bucket.remainingFraction;
     const usedFrac = bucket.used_fraction ?? bucket.usedFraction;
@@ -363,6 +378,8 @@ export function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]):
     usedPercent?: number;
     resetsAt?: string;
     resetsInText?: string;
+    disabled?: boolean;
+    detail?: string;
   }
 
   interface AgyAccountCacheEntry {
@@ -390,6 +407,15 @@ export function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]):
   ): QuotaWindow[] => {
     if (!cachedWindows?.length) return [];
     return cachedWindows.map((w) => {
+      if (w.disabled) {
+        return {
+          label: w.label,
+          disabled: true,
+          resetsInText: w.resetsInText ?? "周额度已用尽",
+          detail: w.detail,
+          source: "exact" as const,
+        };
+      }
       const resetsAtMs = parseTimestampMs(w.resetsAt) ?? undefined;
       if (resetsAtMs !== undefined && resetsAtMs <= nowMs) {
         // Cached window has already passed its reset timestamp!
@@ -464,6 +490,8 @@ export function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]):
             usedPercent: w.usedPercent,
             resetsAt: w.resetsAt,
             resetsInText: w.resetsInText,
+            disabled: w.disabled,
+            detail: w.detail,
           })),
         };
         accountsFile.accounts[activeKey] = updatedEntry;

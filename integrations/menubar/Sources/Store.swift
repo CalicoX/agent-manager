@@ -306,7 +306,7 @@ final class AgentManagerStore: ObservableObject {
         let profiles = agent.profiles ?? agent.accountQuotas ?? []
         var best: (alias: String, remaining: Double)?
         for profile in profiles where !profile.isActive {
-            let exact = profile.windows.filter { $0.source == "exact" }
+            let exact = profile.windows.filter { $0.source == "exact" && $0.disabled != true }
             let vals = exact.compactMap { win -> Double? in
                 if let r = win.remainingPercent { return r }
                 if let u = win.usedPercent { return max(0, 100 - u) }

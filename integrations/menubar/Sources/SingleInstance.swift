@@ -20,7 +20,7 @@ func acquireSingleInstanceLock() -> Bool {
 }
 
 var appVersionString: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.0"
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.1"
 }
 
 func compareSemVer(_ lhs: String, _ rhs: String) -> ComparisonResult {

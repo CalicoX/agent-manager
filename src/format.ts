@@ -36,6 +36,11 @@ function formatSourceTag(source: QuotaWindow["source"]): string {
 
 function formatWindowLine(w: QuotaWindow): string {
   const parts: string[] = [`${c.bold(w.label)}:`];
+  if (w.disabled) {
+    parts.push(c.dim(`不可用（${w.resetsInText ?? "已禁用"}）`));
+    parts.push(`[${formatSourceTag(w.source)}]`);
+    return parts.join(" ");
+  }
   const remaining =
     typeof w.remainingPercent === "number"
       ? w.remainingPercent

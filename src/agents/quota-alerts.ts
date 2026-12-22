@@ -39,6 +39,7 @@ function saveAlertsState(sagyDir: string, state: AlertsStateFile): void {
 }
 
 function getRemainingPercent(win: QuotaWindow): number | undefined {
+  if (win.disabled) return undefined;
   if (typeof win.remainingPercent === "number" && Number.isFinite(win.remainingPercent)) {
     return Math.max(0, Math.min(100, win.remainingPercent));
   }

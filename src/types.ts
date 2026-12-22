@@ -113,6 +113,7 @@ export interface QuotaWindow {
   resetsAt?: string;
   resetsInSeconds?: number;
   resetsInText?: string;
+  disabled?: boolean;
   source: ResetSource;
   detail?: string;
 }
