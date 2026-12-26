@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // MARK: - CLI Runner
@@ -73,7 +74,11 @@ enum AgentManagerRunner {
     }
 
     @discardableResult
-    static func run(_ args: [String], completion: @escaping (Int32, String, String) -> Void) -> Process {
+    static func run(
+        _ args: [String],
+        timeout: TimeInterval = 30.0,
+        completion: @escaping (Int32, String, String) -> Void
+    ) -> Process {
         let cmd = resolveCommand()
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: cmd.executable)
@@ -100,17 +105,59 @@ enum AgentManagerRunner {
         proc.standardError = errPipe
 
         DispatchQueue.global(qos: .userInitiated).async {
+            var timedOut = false
+            let timeoutItem = DispatchWorkItem {
+                guard proc.isRunning else { return }
+                timedOut = true
+                let pid = proc.processIdentifier
+                proc.terminate()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
+                    if proc.isRunning && pid > 0 {
+                        kill(pid, SIGKILL)
+                    }
+                }
+            }
+
             do {
                 try proc.run()
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                if timeout > 0 {
+                    DispatchQueue.global(qos: .utility).asyncAfter(
+                        deadline: .now() + timeout,
+                        execute: timeoutItem
+                    )
+                }
+
+                // Read stdout and stderr concurrently to avoid pipe buffer deadlocks.
+                let readGroup = DispatchGroup()
+                var outData = Data()
+                var errData = Data()
+
+                readGroup.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    readGroup.leave()
+                }
+                readGroup.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    readGroup.leave()
+                }
+
+                readGroup.wait()
                 proc.waitUntilExit()
+                timeoutItem.cancel()
+
                 let outStr = String(data: outData, encoding: .utf8) ?? ""
-                let errStr = String(data: errData, encoding: .utf8) ?? ""
+                var errStr = String(data: errData, encoding: .utf8) ?? ""
+                let exitCode: Int32 = timedOut ? 124 : proc.terminationStatus
+                if timedOut && errStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    errStr = "刷新超时，请稍后重试"
+                }
                 DispatchQueue.main.async {
-                    completion(proc.terminationStatus, outStr, errStr)
+                    completion(exitCode, outStr, errStr)
                 }
             } catch {
+                timeoutItem.cancel()
                 DispatchQueue.main.async {
                     completion(1, "", error.localizedDescription)
                 }

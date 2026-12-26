@@ -22,6 +22,9 @@ import {
   readTelemetryJson,
   saveAccountTelemetryWindows,
   writeTelemetryJson,
+  type AccountCacheEntry,
+  type AccountsTelemetryFile,
+  type CachedQuotaWindow,
   type DiscoveredApp,
   type ScanEnvironment,
 } from "./common.ts";
@@ -93,9 +96,21 @@ export function parseAgyUsageJsonOutput(
         : undefined;
 
     if (bucket.disabled === true || String(bucket.status ?? "").toLowerCase() === "disabled") {
+      const resetRaw =
+        bucket.reset_time ??
+        bucket.resetTime ??
+        bucket.resets_at ??
+        bucket.resetsAt ??
+        bucket.next_reset;
+      const parsedResetMs = parseTimestampMs(resetRaw);
+      const isEpochPlaceholder = parsedResetMs !== null && parsedResetMs < Date.UTC(2020, 0, 1);
       windows.push({
         label,
         disabled: true,
+        resetsAt:
+          parsedResetMs !== null && !isEpochPlaceholder
+            ? new Date(parsedResetMs).toISOString()
+            : undefined,
         resetsInText: description?.toLowerCase().includes("weekly") ? "周额度已用尽" : "已禁用",
         detail: description,
         source: "exact",
@@ -220,13 +235,18 @@ function queryAgyUsageLive(cliPath: string, nowMs: number): {
 } | null {
   const res = spawnSync(cliPath, ["usage", "--json"], {
     encoding: "utf8",
-    timeout: 8000,
+    timeout: 20_000,
+    killSignal: "SIGKILL",
     stdio: ["ignore", "pipe", "pipe"],
   });
-  if (res.status !== 0 || !res.stdout) {
+  if (!res.stdout) {
     return null;
   }
-  return parseAgyUsageJsonOutput(res.stdout, nowMs);
+  const parsed = parseAgyUsageJsonOutput(res.stdout, nowMs);
+  if (res.status === 0 || parsed) {
+    return parsed;
+  }
+  return null;
 }
 
 // 1. Antigravity (agy CLI + Antigravity App / IDE)
@@ -373,75 +393,13 @@ export function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]):
   today.sessions = sessionsToday.size;
   last7d.sessions = sessions7d.size;
 
-  interface AgyCachedWindow {
-    label: string;
-    usedPercent?: number;
-    resetsAt?: string;
-    resetsInText?: string;
-    disabled?: boolean;
-    detail?: string;
-  }
-
-  interface AgyAccountCacheEntry {
-    updatedAt?: string;
-    planNote?: string;
-    accountEmail?: string;
-    windows?: AgyCachedWindow[];
-  }
-
-  interface AgyAccountsTelemetryFile {
-    accounts: Record<string, AgyAccountCacheEntry>;
-  }
-
   interface AgyLegacyTelemetryCache {
     updatedAt?: string;
     activeAlias?: string | null;
     planNote?: string;
     accountEmail?: string;
-    windows?: AgyCachedWindow[];
+    windows?: CachedQuotaWindow[];
   }
-
-  const hydrateCachedWindows = (
-    cachedWindows: AgyCachedWindow[] | undefined,
-    nowMs: number,
-  ): QuotaWindow[] => {
-    if (!cachedWindows?.length) return [];
-    return cachedWindows.map((w) => {
-      if (w.disabled) {
-        return {
-          label: w.label,
-          disabled: true,
-          resetsInText: w.resetsInText ?? "周额度已用尽",
-          detail: w.detail,
-          source: "exact" as const,
-        };
-      }
-      const resetsAtMs = parseTimestampMs(w.resetsAt) ?? undefined;
-      if (resetsAtMs !== undefined && resetsAtMs <= nowMs) {
-        // Cached window has already passed its reset timestamp!
-        return {
-          label: w.label,
-          usedPercent: 0,
-          remainingPercent: 100,
-          resetsAt: new Date(resetsAtMs).toISOString(),
-          resetsInSeconds: 0,
-          resetsInText: "已重置",
-          source: "exact" as const,
-        };
-      }
-      const win = buildQuotaWindow({
-        label: w.label,
-        usedPercent: w.usedPercent,
-        resetsAtMs,
-        nowMs,
-        source: "exact",
-      });
-      if (!win.resetsInText && w.resetsInText) {
-        win.resetsInText = w.resetsInText;
-      }
-      return win;
-    });
-  };
 
   let resolvedExactQuota = false;
   let detectedEmail: string | undefined;
@@ -449,7 +407,7 @@ export function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]):
 
   if (installed) {
     const accountsFile =
-      readTelemetryJson<AgyAccountsTelemetryFile>(env.sagyDir, "antigravity-accounts") ?? {
+      readTelemetryJson<AccountsTelemetryFile>(env.sagyDir, "antigravity-accounts") ?? {
         accounts: {},
       };
     if (!accountsFile.accounts || typeof accountsFile.accounts !== "object") {
@@ -481,7 +439,7 @@ export function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]):
     if (!cacheFresh && cliPath && env.checkLiveQuota !== false) {
       liveParsed = queryAgyUsageLive(cliPath, env.nowMs);
       if (liveParsed && liveParsed.windows.length > 0) {
-        const updatedEntry: AgyAccountCacheEntry = {
+        const updatedEntry: AccountCacheEntry = {
           updatedAt: new Date(env.nowMs).toISOString(),
           planNote: liveParsed.planNote,
           accountEmail: liveParsed.accountEmail,
@@ -505,7 +463,7 @@ export function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]):
       detectedEmail = liveParsed.accountEmail;
       resolvedExactQuota = true;
     } else if (activeCached?.windows?.length && activeCacheAgeMs < 24 * 3600 * 1000) {
-      windows.push(...hydrateCachedWindows(activeCached.windows, env.nowMs));
+      windows.push(...hydrateCachedWindowsGeneric(activeCached.windows, env.nowMs));
       if (activeCached.planNote) notes.push(activeCached.planNote);
       detectedEmail = activeCached.accountEmail;
       resolvedExactQuota = true;
@@ -523,7 +481,7 @@ export function collectAntigravity(env: ScanEnvironment, apps: DiscoveredApp[]):
         const entry = accountsFile.accounts[p.alias];
         const entryWindows = isActive && windows.length > 0
           ? windows
-          : hydrateCachedWindows(entry?.windows, env.nowMs);
+          : hydrateCachedWindowsGeneric(entry?.windows, env.nowMs);
         return {
           alias: p.alias,
           email: p.email ?? entry?.accountEmail,

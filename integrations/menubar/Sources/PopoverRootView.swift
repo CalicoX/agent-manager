@@ -147,13 +147,31 @@ struct PopoverRootView: View {
             Spacer()
 
             HStack(spacing: 5) {
-                IconActionButton(
-                    systemName: store.isLoading ? "arrow.triangle.2.circlepath" : "arrow.clockwise",
-                    helpText: "刷新状态与用量",
-                    isDisabled: store.isLoading
-                ) {
-                    store.refresh(forceQuota: true)
+                Button {
+                    store.refresh(forceQuota: true, manual: true)
+                } label: {
+                    Group {
+                        if store.isManualRefreshing {
+                            ProgressView()
+                                .controlSize(.small)
+                                .scaleEffect(0.72)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                    .background(
+                        store.isManualRefreshing
+                            ? AMTheme.accentBlue.opacity(0.14)
+                            : Color.primary.opacity(0.045)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .animation(AMTheme.quickEase, value: store.isManualRefreshing)
                 }
+                .buttonStyle(.plain)
+                .help(store.isManualRefreshing ? "正在刷新状态与用量..." : "刷新状态与用量")
 
                 IconActionButton(
                     systemName: store.showingSettings ? "gearshape.fill" : "gearshape",
@@ -293,9 +311,11 @@ struct PopoverRootView: View {
             Text(
                 store.isSwitching
                     ? "正在切换..."
-                    : store.dashboard?.hasLowQuota == true
-                        ? (store.activeSnoozeUntil != nil ? "额度预警（已静音）" : "额度预警")
-                        : "运行正常"
+                    : store.isManualRefreshing
+                        ? "正在刷新额度..."
+                        : store.dashboard?.hasLowQuota == true
+                            ? (store.activeSnoozeUntil != nil ? "额度预警（已静音）" : "额度预警")
+                            : "运行正常"
             )
             .font(.system(size: 11.5))
             .foregroundColor(.secondary)

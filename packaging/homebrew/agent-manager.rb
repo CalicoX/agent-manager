@@ -1,5 +1,5 @@
 cask "agent-manager" do
-  version "0.6.0"
+  version "0.6.3"
   sha256 :no_check # Replace with release .sha256 value when publishing to a tap
 
   url "https://github.com/CalicoX/agent-manager/releases/download/v#{version}/Agent-Manager-v#{version}-macos.zip"

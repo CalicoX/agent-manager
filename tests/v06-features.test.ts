@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { evaluateQuotaAlerts, findBestSwitchTarget } from "../src/agents/quota-alerts.ts";
 import { parseAgyUsageJsonOutput, scanAllAgents } from "../src/agents/scanner.ts";
+import { hydrateCachedWindowsGeneric } from "../src/agents/scanners/common.ts";
 import { createDefaultConfig } from "../src/config.ts";
 import { renderUsageCsv } from "../src/format.ts";
 import type { AgentUsageReport } from "../src/types.ts";
@@ -246,4 +247,75 @@ test("parseAgyUsageJsonOutput marks disabled 5h bucket as disabled instead of 10
   assert.equal(w5h.usedPercent, undefined);
   assert.equal(w5h.resetsInText, "周额度已用尽");
   assert.equal(w7d.remainingPercent, 0);
+});
+
+test("hydrateCachedWindowsGeneric unlocks weekly-disabled 5h bucket once sibling 7d resets", () => {
+  const nowMs = Date.parse("2026-12-25T08:14:00Z");
+  const hydrated = hydrateCachedWindowsGeneric(
+    [
+      {
+        label: "Gemini · 5h",
+        disabled: true,
+        resetsInText: "周额度已用尽",
+        detail: "You have hit your weekly limit, the 5-hour limit does not currently apply.",
+      },
+      {
+        label: "Gemini · 7d",
+        usedPercent: 100,
+        resetsAt: "2026-12-24T12:00:00Z",
+      },
+      {
+        label: "Claude · 5h",
+        disabled: true,
+        resetsInText: "周额度已用尽",
+        detail: "You have hit your weekly limit, the 5-hour limit does not currently apply.",
+      },
+      {
+        label: "Claude · 7d",
+        usedPercent: 100,
+        resetsAt: "2026-12-26T02:42:00Z",
+      },
+    ],
+    nowMs,
+  );
+
+  const gemini5h = hydrated.find((w) => w.label === "Gemini · 5h");
+  const gemini7d = hydrated.find((w) => w.label === "Gemini · 7d");
+  const claude5h = hydrated.find((w) => w.label === "Claude · 5h");
+  const claude7d = hydrated.find((w) => w.label === "Claude · 7d");
+
+  assert.ok(gemini5h && gemini7d && claude5h && claude7d);
+  // Gemini 7d has reset -> Gemini 5h must also recover to 100% / 已重置
+  assert.equal(gemini7d.remainingPercent, 100);
+  assert.equal(gemini7d.resetsInText, "已重置");
+  assert.equal(gemini5h.disabled, undefined);
+  assert.equal(gemini5h.remainingPercent, 100);
+  assert.equal(gemini5h.usedPercent, 0);
+  assert.equal(gemini5h.resetsInText, "已重置");
+
+  // Claude 7d has NOT reset yet -> Claude 5h remains disabled
+  assert.equal(claude7d.remainingPercent, 0);
+  assert.equal(claude5h.disabled, true);
+  assert.equal(claude5h.resetsInText, "周额度已用尽");
+
+  // Non-weekly disabled reason must stay disabled even if sibling 7d resets
+  const nonWeekly = hydrateCachedWindowsGeneric(
+    [
+      {
+        label: "Gemini · 5h",
+        disabled: true,
+        resetsInText: "已禁用",
+        detail: "Not available on current plan",
+      },
+      {
+        label: "Gemini · 7d",
+        usedPercent: 100,
+        resetsAt: "2026-12-24T12:00:00Z",
+      },
+    ],
+    nowMs,
+  );
+  const nonWeekly5h = nonWeekly.find((w) => w.label === "Gemini · 5h");
+  assert.equal(nonWeekly5h?.disabled, true);
+  assert.equal(nonWeekly5h?.resetsInText, "已禁用");
 });

@@ -256,22 +256,85 @@ export interface AccountsTelemetryFile {
   accounts: Record<string, AccountCacheEntry>;
 }
 
+function parseQuotaLabelParts(label: string): { group: string; window: string } {
+  const parts = label.split("·");
+  if (parts.length >= 2) {
+    return {
+      group: parts[0].trim().toLowerCase(),
+      window: parts.slice(1).join("·").trim().toLowerCase(),
+    };
+  }
+  return {
+    group: "",
+    window: label.trim().toLowerCase(),
+  };
+}
+
+function isWeeklyWindowKind(winKind: string): boolean {
+  return (
+    winKind === "7d" ||
+    winKind.includes("weekly") ||
+    winKind.includes("seven_day") ||
+    winKind.includes("week")
+  );
+}
+
+function isDisabledDueToWeeklyLimit(w: CachedQuotaWindow, winKind: string): boolean {
+  if (w.resetsInText === "周额度已用尽") return true;
+  if (w.detail && /weekly|周额度/i.test(w.detail)) return true;
+  // Fallback for cached 5h/24h buckets disabled without a specific non-weekly reason
+  if ((winKind === "5h" || winKind === "24h") && !w.detail) return true;
+  return false;
+}
+
 export function hydrateCachedWindowsGeneric(
   cachedWindows: CachedQuotaWindow[] | undefined,
   nowMs: number,
 ): QuotaWindow[] {
   if (!cachedWindows?.length) return [];
+
+  // Track groups whose weekly (7d) window has already passed its reset time,
+  // so sibling 5h buckets disabled due to weekly exhaustion also recover.
+  const resetWeeklyByGroup = new Map<string, number>();
+  for (const w of cachedWindows) {
+    if (w.disabled) continue;
+    const { group, window: winKind } = parseQuotaLabelParts(w.label);
+    if (!isWeeklyWindowKind(winKind)) continue;
+    const resetsAtMs = parseTimestampMs(w.resetsAt);
+    if (resetsAtMs !== null && resetsAtMs <= nowMs) {
+      resetWeeklyByGroup.set(group, resetsAtMs);
+    }
+  }
+
   return cachedWindows.map((w) => {
+    const resetsAtMs = parseTimestampMs(w.resetsAt) ?? undefined;
     if (w.disabled) {
+      const { group, window: winKind } = parseQuotaLabelParts(w.label);
+      const siblingWeeklyResetMs = isDisabledDueToWeeklyLimit(w, winKind)
+        ? resetWeeklyByGroup.get(group)
+        : undefined;
+      const effectiveResetMs =
+        resetsAtMs !== undefined && resetsAtMs <= nowMs ? resetsAtMs : siblingWeeklyResetMs;
+      if (effectiveResetMs !== undefined) {
+        return {
+          label: w.label,
+          usedPercent: 0,
+          remainingPercent: 100,
+          resetsAt: new Date(effectiveResetMs).toISOString(),
+          resetsInSeconds: 0,
+          resetsInText: "已重置",
+          source: "exact" as const,
+        };
+      }
       return {
         label: w.label,
         disabled: true,
+        resetsAt: resetsAtMs !== undefined ? new Date(resetsAtMs).toISOString() : undefined,
         resetsInText: w.resetsInText ?? "周额度已用尽",
         detail: w.detail,
         source: "exact" as const,
       };
     }
-    const resetsAtMs = parseTimestampMs(w.resetsAt) ?? undefined;
     if (resetsAtMs !== undefined && resetsAtMs <= nowMs) {
       return {
         label: w.label,

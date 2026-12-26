@@ -14,6 +14,7 @@ final class AgentManagerStore: ObservableObject {
     @Published var dashboard: UsageDashboard?
     @Published var desktopRunning: Bool = false
     @Published var isLoading: Bool = false
+    @Published var isManualRefreshing: Bool = false
     @Published var isSwitching: Bool = false
     @Published var isAddingAccount: Bool = false
     @Published var switchingTarget: String?
@@ -84,6 +85,10 @@ final class AgentManagerStore: ObservableObject {
 
     private var timer: Timer?
     private var addPollTimer: Timer?
+    private var activeRefreshProcess: Process?
+    private var activeRefreshIsForced: Bool = false
+    private var refreshGeneration: Int = 0
+    private var manualRefreshStartedAt: Date?
     private let launchAgentURL = URL(fileURLWithPath: "\(NSHomeDirectory())/Library/LaunchAgents/com.agentmanager.menubar.plist")
     private let legacyLaunchAgentURL = URL(fileURLWithPath: "\(NSHomeDirectory())/Library/LaunchAgents/com.sagy.menubar.plist")
 
@@ -156,15 +161,49 @@ final class AgentManagerStore: ObservableObject {
         agentReport(agentId)?.name ?? agentId
     }
 
-    func refresh(forceQuota: Bool = false) {
+    func refresh(forceQuota: Bool = false, manual: Bool = false) {
+        if manual {
+            if isManualRefreshing,
+               let started = manualRefreshStartedAt,
+               Date().timeIntervalSince(started) < 12.0 {
+                return
+            }
+            if let existing = activeRefreshProcess, existing.isRunning, activeRefreshIsForced, !isManualRefreshing {
+                isManualRefreshing = true
+                manualRefreshStartedAt = Date()
+                return
+            }
+            if let existing = activeRefreshProcess, existing.isRunning {
+                existing.terminate()
+            }
+            activeRefreshProcess = nil
+            isManualRefreshing = true
+            manualRefreshStartedAt = Date()
+        } else {
+            // Avoid piling up overlapping background refresh processes.
+            if let existing = activeRefreshProcess, existing.isRunning {
+                return
+            }
+        }
+
+        refreshGeneration += 1
+        let gen = refreshGeneration
+        activeRefreshIsForced = forceQuota
         isLoading = true
+
         var args = ["usage", "--json", "--no-auth-check", "--notify-alerts"]
         if forceQuota {
             args.append("--refresh")
         }
-        AgentManagerRunner.run(args) { [weak self] code, stdout, stderr in
-            guard let self else { return }
+        let proc = AgentManagerRunner.run(args, timeout: 30.0) { [weak self] code, stdout, stderr in
+            guard let self, self.refreshGeneration == gen else { return }
+            let wasManual = self.isManualRefreshing
+            self.activeRefreshProcess = nil
+            self.activeRefreshIsForced = false
             self.isLoading = false
+            self.isManualRefreshing = false
+            self.manualRefreshStartedAt = nil
+
             if code == 0, let data = stdout.data(using: .utf8),
                let parsed = try? JSONDecoder().decode(UsageDashboard.self, from: data) {
                 withAnimation(AMTheme.quickEase) {
@@ -172,15 +211,19 @@ final class AgentManagerStore: ObservableObject {
                     self.errorMessage = nil
                 }
                 self.updateMenuBarTitle()
+                if wasManual {
+                    self.flashToast("已刷新最新额度")
+                }
             } else {
                 let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 withAnimation(AMTheme.quickFade) {
-                    self.errorMessage = err.isEmpty ? "无法读取 sagy 数据（exit \(code)）" : err
+                    self.errorMessage = err.isEmpty ? "无法读取数据（exit \(code)）" : err
                 }
             }
         }
+        activeRefreshProcess = proc
 
-        AgentManagerRunner.run(["status", "--json"]) { [weak self] code, stdout, _ in
+        AgentManagerRunner.run(["status", "--json"], timeout: 10.0) { [weak self] code, stdout, _ in
             guard let self else { return }
             if code == 0, let data = stdout.data(using: .utf8),
                let st = try? JSONDecoder().decode(StatusPayload.self, from: data) {

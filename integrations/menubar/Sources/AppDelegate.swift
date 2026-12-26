@@ -251,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func menuOpenPanel() { showPanel(forceQuota: false, useMouseLocation: false) }
-    @objc private func menuRefresh() { store.refresh(forceQuota: true) }
+    @objc private func menuRefresh() { store.refresh(forceQuota: true, manual: true) }
     @objc private func menuSnooze1h() { store.snoozeAlerts(minutes: 60) }
     @objc private func menuClearSnooze() { store.clearAlertSnooze() }
     @objc private func menuQuit() { NSApplication.shared.terminate(nil) }
